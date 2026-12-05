@@ -104,7 +104,6 @@ if [ -z "$model" ]; then
 fi
 [ "$effort" = 0 ] && defaults+=(--effort high)
 [ "$mode" = 0 ] && defaults+=(--permission-mode auto)
-[ "$resumed" = 0 ] && defaults+=(--session-id "$run_id")
 
 settings="$(python3 "$root/share/context.py" settings)"
 
@@ -132,36 +131,26 @@ base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-co
   --settings "$settings")
 [ "$resumed" = 0 ] || exec claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@"
 
-# A handoff starts a session with the person's flags, without the task they started with: claude's options and how
-# many values each takes, so that the task (the one argument that is not an option or a value) is left out.
-one=" --agent --agents --append-system-prompt --autocompact --debug-file --effort --environment --fallback-model
-  --input-format --json-schema --max-budget-usd --model --name -n --output-format --permission-mode --permission-prompts
-  --plugin-dir --plugin-url --remote-control-session-name-prefix --setting-sources --settings --system-prompt
-  --system-prompt-snapshot "
-many=" --add-dir --betas --file --mcp-config"
-many+=" --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
-opt=" --cloud --debug -d --from-pr --prompt-suggestions --remote-control --teleport --worktree -w "
+# A handoff starts a fresh session with the defaults and these of your flags; the rest, the task among them, belong to
+# the first session only.
+flag=" -p --print --verbose --dangerously-skip-permissions "
+one=" --model --effort --permission-mode --output-format "
+many=" --add-dir --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
 kept=(); want=""
 for a in "$@"; do
-  case "$want" in
-    one) kept+=("$a"); want=""; continue ;;
-    many|opt) if [ "${a#-}" = "$a" ]; then kept+=("$a"); [ "$want" = opt ] && want=""; continue; fi; want="" ;;
-  esac
-  [ "${a#-}" = "$a" ] && continue
-  kept+=("$a")
-  case "$one" in *[[:space:]]"$a"[[:space:]]*) want=one ;; esac
+  if [ "${a#-}" = "$a" ]; then
+    case "$want" in one) kept+=("$a"); want="" ;; many) kept+=("$a") ;; esac
+    continue
+  fi
+  want=""; name="${a%%=*}"
+  case "$flag$one$many" in *" $name "*) kept+=("$a") ;; *) continue ;; esac
+  [ "$name" = "$a" ] || continue
+  case "$one" in *" $a "*) want=one ;; esac
   case "$many" in *" $a "*) want=many ;; esac
-  case "$opt" in *" $a "*) want=opt ;; esac
-done
-again=(); skip=0
-for d in ${defaults[@]+"${defaults[@]}"}; do
-  if [ "$skip" = 1 ]; then skip=0; continue; fi
-  if [ "$d" = --session-id ]; then skip=1; continue; fi
-  again+=("$d")
 done
 
 status=0
-claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@" || status=$?
+claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} --session-id "$run_id" "$@" || status=$?
 while [ -f "$run_dir/handoff" ]; do
   next="$(cat "$run_dir/handoff")"
   rm -f "$run_dir/handoff"
@@ -172,7 +161,7 @@ while [ -f "$run_dir/handoff" ]; do
 "from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3][:2000]}))' \
     "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
   status=0
-  claude "${base[@]}" ${again[@]+"${again[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
+  claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
     -- "$next" \
     || status=$?
 done
