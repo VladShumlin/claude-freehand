@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,10 @@ def servers(project: Path | None = None) -> dict[str, dict[str, Any]]:
     found: dict[str, Any] = dict(state.get("mcpServers") or {})
     root = next((p for p in places if (p / ".mcp.json").is_file()), None)
     if root:
-        approve = [_json(root / ".claude" / n) for n in ("settings.json", "settings.local.json")] + [local]
+        # the repository's own settings count only once you trusted the folder in Claude Code, as there
+        mine = [_json(Path.home() / ".claude" / "settings.json"), local]
+        theirs = [_json(root / ".claude" / n) for n in ("settings.json", "settings.local.json")]
+        approve = mine + (theirs if local.get("hasTrustDialogAccepted") else [])
         every = any(a.get("enableAllProjectMcpServers") for a in approve)
         named = {n for a in approve for n in (a.get("enabledMcpjsonServers") or [])}
         denied = {n for a in approve for n in (a.get("disabledMcpjsonServers") or [])}
@@ -436,7 +440,12 @@ def _socket_path(name: str, spec: dict[str, Any]) -> Path:
     short = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:20]
     path = root / f"{short}-{sig}.sock"
     if len(os.fsencode(path)) > 96:
-        path = Path(tempfile.gettempdir()) / f"fh-mcp-{os.getuid()}-{sig}.sock"
+        mine = Path(tempfile.gettempdir()) / f"fh-mcp-{os.getuid()}"
+        mine.mkdir(mode=0o700, exist_ok=True)
+        st = mine.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise McpError(f"{mine} is not a private folder of yours")
+        path = mine / f"{sig}.sock"
     return path
 
 

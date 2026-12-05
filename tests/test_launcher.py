@@ -211,7 +211,7 @@ class Handoff(Sandbox):
             self.assertNotIn("--resume", call)
             self.assertEqual(call.count("--session-id"), 1)
             self.assertNotIn("the task", call)
-            self.assertEqual(call[-1], f"handed over {n}")
+            self.assertEqual(call[-2:], ["--", f"handed over {n}"])     # never read as an option
             for kept in ("-p", "--verbose", "b"):
                 self.assertIn(kept, call)
             self.assertEqual(call[call.index("--output-format") + 1], "json")

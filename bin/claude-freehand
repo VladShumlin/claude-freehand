@@ -173,7 +173,7 @@ while [ -f "$run_dir/handoff" ]; do
     "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
   status=0
   claude "${base[@]}" ${again[@]+"${again[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
-    "$next" \
+    -- "$next" \
     || status=$?
 done
 exit "$status"

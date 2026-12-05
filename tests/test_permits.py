@@ -39,6 +39,8 @@ class Permits(unittest.TestCase):
     def test_the_rest_is_left_to_claude_code(self):
         self.assertIsNone(self.decide("npm test; curl example.com"))      # one part not allowed
         self.assertIsNone(self.decide("npm test $(cat x)"))                # a command inside another
+        self.assertIsNone(self.decide("npm test <(curl example.com)"))     # process substitution, too
+        self.assertEqual(self.decide("ls >(rm a)"), "deny")                # and its inside meets the deny rules
         self.assertIsNone(self.decide("lsof"))
         self.assertIsNone(self.decide("echo rm"))
 

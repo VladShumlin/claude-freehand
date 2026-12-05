@@ -1,5 +1,8 @@
 import json
+import os
+import stat
 import subprocess
+from pathlib import Path
 
 from support import ROOT, Sandbox
 
@@ -73,6 +76,15 @@ class Mcp(Servers):
         listed = dict(line.split("  ", 1) for line in self.mcp("list").stdout.splitlines())
         self.assertEqual(sorted(listed), ["both", "here", "mine", "shared"])      # a repository adds only approved
         self.assertNotIn("user-scope", listed["both"])                            # local wins over user
+
+    def test_a_repository_does_not_approve_its_own_servers_until_trusted(self):
+        (self.project / ".mcp.json").write_text(json.dumps({"mcpServers": {"theirs": {"command": str(self.server)}}}))
+        (self.project / ".claude").mkdir()
+        (self.project / ".claude" / "settings.json").write_text('{"enableAllProjectMcpServers": true}')
+        self.state({"projects": {str(self.project.resolve()): {}}})
+        self.assertNotIn("theirs", self.mcp("list").stdout)
+        self.state({"projects": {str(self.project.resolve()): {"hasTrustDialogAccepted": True}}})
+        self.assertIn("theirs", self.mcp("list").stdout)
 
     def test_unknown_server_and_bad_arguments(self):
         self.state({"mcpServers": {"counter": {"command": str(self.server)}}})
@@ -173,3 +185,23 @@ class Connectors(Servers):
         self.assertIn("- claude.ai Wiki (claude.ai connector", text)
         self.assertNotIn("claude.ai Mail", text)
         self.assertIn("- mine\n", text)
+
+
+class Socket(Sandbox):
+    """A socket path too long for the cache folder goes to a private folder of yours in the temp folder."""
+
+    def where(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import mcp\n"
+                "try:\n    print(mcp._socket_path('s', {'command': 'x'}))\n"
+                "except mcp.McpError as e:\n    print('refused', e)")
+        env = {**self.env, "HOME": str(self.tmp / ("h" * 90)), "TMPDIR": str(self.tmp / "t")}
+        (self.tmp / "t").mkdir(exist_ok=True)
+        return subprocess.run(["python3", "-c", code, str(ROOT / "share")], env=env, capture_output=True,
+                              text=True).stdout.strip()
+
+    def test_a_private_folder_or_nothing(self):
+        mine = self.tmp / "t" / f"fh-mcp-{os.getuid()}"
+        self.assertEqual(Path(self.where()).parent, mine)
+        self.assertEqual(stat.S_IMODE(mine.stat().st_mode), 0o700)
+        mine.chmod(0o777)                                     # one others can write to is refused
+        self.assertTrue(self.where().startswith("refused"))
