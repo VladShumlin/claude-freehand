@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# share/shell.py runs each of the model's commands through this, as one string. It drops the environment variables
+# whose names match CLAUDE_FREEHAND_HIDE_ENV (globs separated by ":", any case), so a key does not end up in a
+# command's output and the transcript by accident, then runs the command.
+# Not a security boundary, as in Freehand: files such as .env stay readable.
+shopt -s nocasematch
+keep=" ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN "   # a claude started from bash signs in with these
+IFS=: read -r -a patterns <<< "${CLAUDE_FREEHAND_HIDE_ENV-}"
+for name in $(compgen -e); do
+  [[ "$keep" == *" $name "* ]] && continue
+  for p in ${patterns[@]+"${patterns[@]}"}; do
+    # shellcheck disable=SC2053   # the pattern is a glob on purpose
+    if [[ -n "$p" && "$name" == $p ]]; then unset "$name"; break; fi
+  done
+done
+# a CLAUDE_CODE_SHELL_PREFIX you set yourself still runs
+if [ -n "${CLAUDE_CODE_SHELL_PREFIX-}" ] && [ "$CLAUDE_CODE_SHELL_PREFIX" != "$0" ]; then
+  exec "$CLAUDE_CODE_SHELL_PREFIX" "$@"
+fi
+[ "$#" -eq 1 ] || exec "$@"
+exec "${CLAUDE_CODE_SHELL:-${SHELL:-/bin/bash}}" -c "$1"

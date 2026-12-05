@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# claude-freehand: starts claude the Freehand way. Each choice is explained in docs/how-it-works.md.
+#
+#   claude-freehand                        interactive, in the current folder
+#   claude-freehand -p "fix the test"      headless
+#   claude-freehand mcp list|tools|call    Claude Code's MCP servers, from the shell
+#   claude-freehand undo [--list]          put back the files the last turn changed here
+#   claude-freehand -c                     continue the last session here
+#
+# Every argument goes to claude; yours replace the defaults (--model, --effort, --permission-mode). Opus or
+# stronger only: in the Freehand paper, weaker models did better with a traditional harness.
+set -euo pipefail
+{   # read whole before it runs: a script edited while it runs (an update, a git pull) would go on with new bytes
+
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do      # the installer links this file into a bin directory; find the checkout behind the link
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  case "$src" in /*) ;; *) src="$dir/$src" ;; esac
+done
+root="$(cd -P "$(dirname "$src")/.." && pwd)"
+
+if [ "${1-}" = mcp ]; then
+  shift
+  exec python3 "$root/share/mcp.py" "$@"
+fi
+if [ "${1-}" = undo ]; then
+  exec python3 "$root/share/snapshot.py" "$@"
+fi
+
+print=0; model=""; effort=0; mode=0; resumed=0; prev=""
+for a in "$@"; do
+  [ "$prev" = --model ] && model="$a"
+  prev="$a"
+  case "$a" in
+    -p|--print) print=1 ;;
+    -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) resumed=1 ;;
+    --model=*) model="${a#--model=}" ;;
+    --tools|--tools=*) echo "claude-freehand: its one tool is bash; run claude for Claude Code's own." >&2; exit 2 ;;
+    --effort|--effort=*) effort=1 ;;
+    --permission-mode|--permission-mode=*|--dangerously-skip-permissions) mode=1 ;;
+  esac
+done
+
+# Opus or stronger: a name with sonnet or haiku in it is refused, so a stronger model released later still runs.
+weak() { case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in *sonnet*|*haiku*) return 0 ;; esac; return 1; }
+if [ -n "$model" ] && weak "$model"; then
+  echo "claude-freehand: $model is too weak for this way of working;" \
+    "it needs Opus or a stronger model (--model opus)." >&2
+  exit 2
+fi
+
+prompt="$(cat "$root/share/prompt.md")"
+prompt+=$'\n\n'"Today: $(date +%F). Platform: $(uname -s) $(uname -m)."
+
+# What bash can reach is described, never prescribed, and only when it is there.
+extra="$(python3 "$root/share/context.py" prompt 2>/dev/null || true)"
+[ -n "$extra" ] && prompt+=$'\n\n'"$extra"
+# The prompt names variables, not the session id, so the next session in this folder reads it from the prompt cache.
+run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+run_dir="${TMPDIR:-/tmp}"; run_dir="${run_dir%/}/claude-freehand/$run_id"
+if [ "$resumed" = 0 ]; then
+  mkdir -p "$run_dir"
+  export CLAUDE_FREEHAND_SESSION="$run_id" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
+    CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
+  prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
+  prompt+="one JSON object per line. "
+  prompt+="To go on with a smaller context, write the message you want to start from to "
+  prompt+="\$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this same "
+  prompt+="prompt, whose conversation is that message alone. The old session's file stays where it is."
+fi
+log=""
+if [ "${CLAUDE_FREEHAND_LOG:-1}" != 0 ]; then
+  log="$run_dir"
+  mkdir -p "$log"
+  export CLAUDE_FREEHAND_LOG_DIR="$log"
+  files="prompt.txt is what you were given at the start, meter.log has a line per command"
+  prompt+=$'\n\n'"This run's log is in \$CLAUDE_FREEHAND_LOG_DIR: $files."
+fi
+# Keys stay out of what commands print, as Freehand's shell_environment_policy does (on here by default).
+export CLAUDE_FREEHAND_HIDE_ENV="${CLAUDE_FREEHAND_HIDE_ENV-*KEY*:*SECRET*:*TOKEN*}"
+if [ -n "$CLAUDE_FREEHAND_HIDE_ENV" ]; then
+  prompt+=$'\n\n'"Environment variables whose names match ${CLAUDE_FREEHAND_HIDE_ENV//:/, } are removed from the "
+  prompt+="commands you run, except those Claude Code signs in with."
+fi
+if [ "$print" = 0 ]; then
+  prompt+=$'\n\n'"This is an interactive session with a person. A reply without a tool call ends your turn and is "
+  prompt+="shown to them; their next message continues the session."
+fi
+# Progress updates for a person watching, as in Freehand: interactive sessions only, CLAUDE_FREEHAND_PROGRESS=0 is off.
+export CLAUDE_FREEHAND_PROGRESS="${CLAUDE_FREEHAND_PROGRESS-$((1 - print))}"
+if [ "$CLAUDE_FREEHAND_PROGRESS" = 1 ]; then
+  prompt+=$'\n\n'"The person sees your commands and what you write, not your thinking. When they have heard nothing "
+  prompt+="from you for a while, the meter line says so."
+fi
+
+defaults=()
+# User settings are left out, so the model chosen there is passed on.
+if [ -z "$model" ]; then
+  m="$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
+.get("model",""))' 2>/dev/null || true)"
+  if [ -z "$m" ] || weak "$m"; then m=opus; fi
+  defaults+=(--model "$m")
+fi
+[ "$effort" = 0 ] && defaults+=(--effort high)
+[ "$mode" = 0 ] && defaults+=(--permission-mode auto)
+[ "$resumed" = 0 ] && defaults+=(--session-id "$run_id")
+
+settings="$(python3 "$root/share/context.py" settings)"
+
+export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+# The model sets how long a command may run, up to 24 hours (Freehand's ceiling); Claude Code waits that long for it.
+export TMPDIR="${TMPDIR:-/tmp}" MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT-90000000}"
+if [ -n "$log" ]; then
+  printf '%s\n' "$prompt" > "$log/prompt.txt"
+  printf '%s\n' "$settings" > "$log/settings.json"
+  python3 - "$log/launch.json" "$PWD" "$run_id" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
+import json, os, sys, time
+path, cwd, run_id, rest = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+cut = rest.index("--")
+env = {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_CODE_DISABLE_", "DISABLE_AUTO_COMPACT",
+                                                            "CLAUDE_FREEHAND_"))}
+json.dump({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": run_id, "defaults": rest[:cut],
+           "args": rest[cut + 1:], "env": env}, open(path, "w"), indent=1)
+PY
+fi
+# One tool, share/shell.py's bash, in place of Claude Code's own.
+shell="$(python3 -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":"python3",
+"args":sys.argv[1:]}}}))' "$root/share/shell.py" "$PWD")"
+base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-config --setting-sources project,local
+  --settings "$settings")
+[ "$resumed" = 0 ] || exec claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@"
+
+# A handoff starts a session with the person's flags, without the task they started with: claude's options and how
+# many values each takes, so that the task (the one argument that is not an option or a value) is left out.
+one=" --agent --agents --append-system-prompt --autocompact --debug-file --effort --environment --fallback-model
+  --input-format --json-schema --max-budget-usd --model --name -n --output-format --permission-mode --permission-prompts
+  --plugin-dir --plugin-url --remote-control-session-name-prefix --setting-sources --settings --system-prompt
+  --system-prompt-snapshot "
+many=" --add-dir --betas --file --mcp-config"
+many+=" --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
+opt=" --cloud --debug -d --from-pr --prompt-suggestions --remote-control --teleport --worktree -w "
+kept=(); want=""
+for a in "$@"; do
+  case "$want" in
+    one) kept+=("$a"); want=""; continue ;;
+    many|opt) if [ "${a#-}" = "$a" ]; then kept+=("$a"); [ "$want" = opt ] && want=""; continue; fi; want="" ;;
+  esac
+  [ "${a#-}" = "$a" ] && continue
+  kept+=("$a")
+  case "$one" in *[[:space:]]"$a"[[:space:]]*) want=one ;; esac
+  case "$many" in *" $a "*) want=many ;; esac
+  case "$opt" in *" $a "*) want=opt ;; esac
+done
+again=(); skip=0
+for d in ${defaults[@]+"${defaults[@]}"}; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  if [ "$d" = --session-id ]; then skip=1; continue; fi
+  again+=("$d")
+done
+
+status=0
+claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@" || status=$?
+while [ -f "$run_dir/handoff" ]; do
+  next="$(cat "$run_dir/handoff")"
+  rm -f "$run_dir/handoff"
+  [ -n "$next" ] || break
+  from="$CLAUDE_FREEHAND_SESSION"
+  CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+  [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+"from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3][:2000]}))' \
+    "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
+  status=0
+  claude "${base[@]}" ${again[@]+"${again[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
+    "$next" \
+    || status=$?
+done
+exit "$status"
+}

@@ -1,0 +1,104 @@
+import json
+import subprocess
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from support import ROOT, Sandbox
+
+METER = ROOT / "share" / "meter.py"
+
+
+def assistant(msg_id, call_id, inp, cache_new, cache_read, out, ts):
+    return json.dumps({"type": "assistant", "timestamp": ts, "message": {
+        "id": msg_id, "content": [{"type": "tool_use", "id": call_id}],
+        "usage": {"input_tokens": inp, "cache_creation_input_tokens": cache_new,
+                  "cache_read_input_tokens": cache_read, "output_tokens": out}}})
+
+
+class Meter(Sandbox):
+    def meter(self, transcript, call_id, env=None):
+        event = json.dumps({"transcript_path": str(transcript), "tool_use_id": call_id})
+        return subprocess.run(["python3", str(METER)], input=event, capture_output=True, text=True,
+                              env={**self.env, **(env or {})})
+
+    def line(self, proc):
+        return json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_turn_context_tokens_and_time(self):
+        start = (datetime.now(timezone.utc) - timedelta(seconds=75)).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            json.dumps({"type": "user", "timestamp": start, "message": {"content": "task"}}),
+            assistant("m1", "c1", 100, 2000, 0, 50, start),
+            assistant("m1", "c1", 100, 2000, 0, 50, start),       # the same message, written once per block
+            assistant("m2", "c2", 10, 300, 2100, 40, start)]) + "\n")
+        line = self.line(self.meter(t, "c2"))
+        self.assertTrue(line.startswith("[meter] turn 2 · context 2.5K of 1M · session in 4.5K (47% cached) out 90 "
+                                                   "· 1m 1"), line)
+
+    def test_says_when_the_person_has_heard_nothing(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        rows = [json.dumps({"type": "user", "uuid": "u1", "timestamp": start, "message": {"content": "task"}})]
+        rows += [assistant(f"m{i}", f"c{i}", 10, 0, 0, 5, start) for i in range(1, 6)]
+        t.write_text("\n".join(rows) + "\n")
+        on = {"CLAUDE_FREEHAND_PROGRESS": "1", "CLAUDE_FREEHAND_LOG_DIR": str(self.tmp)}
+        self.assertNotIn("heard nothing", self.line(self.meter(t, "c5")))                  # not interactive
+        self.assertIn("heard nothing from you for 0s (5 replies)", self.line(self.meter(t, "c5", on)))
+        with t.open("a") as f:
+            f.write(assistant("m6", "c6", 10, 0, 0, 5, start) + "\n")
+        self.assertNotIn("heard nothing", self.line(self.meter(t, "c6", on)))      # counted again from the reminder
+        said = json.loads(assistant("m7", "c7", 10, 0, 0, 5, start))
+        said["message"]["content"].insert(0, {"type": "text", "text": "Found it: the cache is stale."})
+        with t.open("a") as f:
+            f.write("\n".join([json.dumps(said)] + [assistant(f"m{i}", f"c{i}", 10, 0, 0, 5, start)
+                                                    for i in range(8, 12)]) + "\n")
+        self.assertNotIn("heard nothing", self.line(self.meter(t, "c11", on)))     # 4 quiet replies since it spoke
+
+    def test_waits_for_the_message_that_made_the_call(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text(assistant("m1", "c1", 100, 0, 0, 10, start) + "\n")
+
+        def late_write():
+            time.sleep(0.3)
+            with t.open("a") as f:
+                f.write(assistant("m2", "c2", 100, 0, 0, 10, start) + "\n")
+        threading.Thread(target=late_write).start()
+        self.assertIn("turn 2", self.line(self.meter(t, "c2")))
+
+    def test_never_breaks_the_loop(self):
+        for event in ["not json", json.dumps({"transcript_path": str(self.tmp / "missing.jsonl")})]:
+            proc = subprocess.run(["python3", str(METER)], input=event, capture_output=True, text=True)
+            self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+
+    def test_run_log_records_lines_and_failures(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text(assistant("m1", "c1", 100, 0, 0, 10, start) + "\n")
+        env = {"CLAUDE_FREEHAND_LOG_DIR": str(self.tmp)}
+        self.meter(t, "c1", env)
+        self.meter(self.tmp / "missing.jsonl", "c2", env)
+        entries = [json.loads(x) for x in (self.tmp / "meter.log").read_text().splitlines()]
+        self.assertEqual(entries[0]["tool_use_id"], "c1")
+        self.assertTrue(entries[0]["line"].startswith("[meter] turn 1"))
+        self.assertIn("ms", entries[0])
+        self.assertEqual(entries[1]["tool_use_id"], "c2")
+        self.assertIn("FileNotFoundError", entries[1]["error"])
+
+    def test_one_line_per_turn_for_parallel_commands(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        line = json.loads(assistant("m1", "c1", 100, 0, 0, 10, start))
+        line2 = json.loads(assistant("m1", "c2", 100, 0, 0, 10, start))     # the same message, its second block
+        t.write_text(json.dumps(line) + "\n" + json.dumps(line2) + "\n")
+        env = {"CLAUDE_FREEHAND_LOG_DIR": str(self.tmp)}
+        first, second = self.meter(t, "c2", env), self.meter(t, "c1", env)
+        self.assertIn("turn 1", self.line(first))
+        self.assertEqual(second.stdout, "")
+        entries = [json.loads(x) for x in (self.tmp / "meter.log").read_text().splitlines()]
+        self.assertIn("skipped", entries[1])
+        t.write_text(t.read_text() + assistant("m2", "c3", 100, 0, 0, 10, start) + "\n")
+        self.assertIn("turn 2", self.line(self.meter(t, "c3", env)))
+

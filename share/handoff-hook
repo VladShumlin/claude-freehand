@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# claude-freehand's Stop hook. When the model has written a handoff and its turn is over, an interactive session is
+# ended so that the launcher can start the next one from that message. A headless session ends by itself.
+cat > /dev/null
+[ "${CLAUDE_FREEHAND_INTERACTIVE-}" = 1 ] || exit 0
+[ -n "${CLAUDE_FREEHAND_RUN_DIR-}" ] && [ -f "$CLAUDE_FREEHAND_RUN_DIR/handoff" ] || exit 0
+pkill -TERM -P "$CLAUDE_FREEHAND_LAUNCHER_PID" 2> /dev/null || true

@@ -1,0 +1,104 @@
+# Using claude-freehand on a project
+
+Start it where you would start `claude`, and ask for the task as you would ask a colleague. Most projects need nothing
+more.
+
+```bash
+cd ~/code/your-project
+claude-freehand
+```
+
+| You want | Run |
+|---|---|
+| A session in this repository | `claude-freehand` |
+| Continue it | `claude-freehand -c` |
+| A task run to the end | `claude-freehand -p "<brief>"` |
+| A wiki, mail or tracker lookup | `claude-freehand mcp call <connector> <tool> '<JSON>'` |
+| A local MCP server reachable | `claude mcp add <name> -- <command>`, then `claude-freehand mcp list` |
+| To be asked before each command | `claude-freehand --permission-mode manual` |
+| To undo the last turn | `claude-freehand undo` |
+| What a run was given and did | `ls -t $TMPDIR/claude-freehand/` |
+
+## What it picks up from your project
+
+| | |
+|---|---|
+| ✅ The project's `CLAUDE.md` or `AGENTS.md`, and your `~/.claude/CLAUDE.md` | in the prompt, as Claude Code loads them |
+| ✅ The project's `.claude/settings.json` and `.claude/settings.local.json` | apply as usual |
+| ✅ Your permission rules, hooks and `env` from `~/.claude/settings.json` | apply, and your `Bash(...)` rules cover `bash` |
+| ✅ Skills: the project's (`.claude/skills/`, `.agents/skills/`) and yours (`~/.claude/skills/`) | one line each: name, description, path. The model reads a skill when a task matches, so keep each `description` specific |
+| ✅ MCP servers you set up for Claude Code, and claude.ai connectors | by name; [reached as commands](#wikis-mail-and-trackers) |
+| ✅ Dev servers in `.claude/launch.json`, which the desktop app starts with a preview tool | started from `bash` by their command |
+| ❌ Plugins, and the skills and MCP servers they bring | left out |
+
+There is no plan mode or todo list. The model plans in its own words, runs commands, and reads the meter line after
+each to see how its context and time are going.
+
+## Instructions written for other tools
+
+Nothing needs to change in a project written for Claude Code's other tools. A `CLAUDE.md` that says *"use the Skill
+tool"*, *"start dev servers from `.claude/launch.json`"* or *"check it in the browser preview"* still works: skills
+are files it reads, the prompt says that `launch.json` servers start from `bash`, and it checks pages with the
+project's e2e or a browser MCP server.
+
+## Checking the UI
+
+The model takes screenshots with the project's own tools and looks at them through `bash`'s `view`. Each image stays
+in the context, about 1,400 tokens for a 1280×800 screenshot, and the meter shows it.
+
+## Wikis, mail and trackers
+
+If you have connected Confluence, Notion, Gmail or the like to your Claude account, the model calls them by tool name,
+without a model in between: about 3 s the first time, half a second after, no tokens
+([how](how-it-works.md#mcp-servers-and-connectors)).
+
+```bash
+claude-freehand mcp list                    # the connectors and whether each is signed in
+claude-freehand mcp tools atlassian         # tool names; a unique start of the name is enough
+claude-freehand mcp call atlassian searchConfluence '{"cloudId": "…", "cql": "space = ENG and title ~ \"ADR\""}'
+```
+
+A wrong argument returns the server's validation error, which names the fields.
+
+## MCP servers on your machine
+
+The servers you set up for Claude Code are the ones it reaches: user and local scope, and a project's `.mcp.json`
+servers once approved in Claude Code.
+
+```bash
+claude mcp add --scope user chrome-devtools -- npx -y chrome-devtools-mcp@latest
+claude-freehand mcp tools chrome-devtools   # check that it answers
+```
+
+A stdio server keeps running between calls, so a browser server keeps its page. A URL server that signs in through
+Claude Code (OAuth) answers 401 here.
+
+## Tasks run to the end
+
+`claude-freehand -p` works until the task is done and prints the final answer. Give it the goal, the files, what done
+looks like and the command that proves it, in its own worktree so your checkout stays clean. Several can run at once,
+one per worktree.
+
+```bash
+git worktree add ../your-project-fix-123 -b fix-123 && cd ../your-project-fix-123
+claude-freehand -p "$(cat ~/briefs/fix-123.md)" > ~/briefs/fix-123.result.md
+git diff --stat && npm test
+```
+
+When the context gets large, the model can hand over to a fresh session that starts with only the message it wrote:
+
+<p align="center"><img src="figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
+
+## When a run goes wrong
+
+Look in its run log, `$TMPDIR/claude-freehand/<session id>/`: the exact prompt, the settings, and a meter line per
+command. Did the prompt hold the project's instructions and skills? Where did the context grow? The model knows where
+the log and its transcript are, so a brief can ask it to check its own run.
+
+## Model, effort and safety
+
+- **Model:** the one in your Claude Code settings when it is Opus or stronger, otherwise Opus. Sonnet and Haiku are
+  refused.
+- **Effort:** `high`. Pass `--effort xhigh` for long or hard work, `--effort medium` for quick edits.
+- **Keys:** variables such as `GH_TOKEN` are removed from the model's commands, so `gh` fails there and the model
+  knows why. Everything else is within reach, as it is for you: see [Safety](../README.md#safety).
