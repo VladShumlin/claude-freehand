@@ -9,9 +9,9 @@ from support import ROOT, Sandbox
 METER = ROOT / "share" / "meter.py"
 
 
-def assistant(msg_id, call_id, inp, cache_new, cache_read, out, ts):
+def assistant(msg_id, call_id, inp, cache_new, cache_read, out, ts, model=None):
     return json.dumps({"type": "assistant", "timestamp": ts, "message": {
-        "id": msg_id, "content": [{"type": "tool_use", "id": call_id}],
+        "id": msg_id, "model": model, "content": [{"type": "tool_use", "id": call_id}],
         "usage": {"input_tokens": inp, "cache_creation_input_tokens": cache_new,
                   "cache_read_input_tokens": cache_read, "output_tokens": out}}})
 
@@ -36,6 +36,19 @@ class Meter(Sandbox):
         line = self.line(self.meter(t, "c2"))
         self.assertTrue(line.startswith("[meter] turn 2 · context 2.5K of 1M · session in 4.5K (47% cached) out 90 "
                                                    "· 1m 1"), line)
+
+    def test_cost_at_api_prices(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        hour = json.loads(assistant("m2", "c2", 0, 1_000_000, 0, 0, start, "claude-opus-5-5"))
+        hour["message"]["usage"]["cache_creation"] = {"ephemeral_1h_input_tokens": 1_000_000}
+        t.write_text("\n".join([
+            assistant("m1", "c1", 1_000_000, 1_000_000, 1_000_000, 100_000, start, "claude-opus-5-5[1m]"),
+            json.dumps(hour), assistant("m3", "c3", 0, 0, 0, 0, start, "<synthetic>")]) + "\n")
+        self.assertIn(" · $19.20 · ", self.line(self.meter(t, "c3")))          # 4 + 5 + 0.20 + 2 + 8
+        with t.open("a") as f:
+            f.write(assistant("m4", "c4", 10, 0, 0, 5, start, "some-other-model") + "\n")
+        self.assertNotIn("$", self.line(self.meter(t, "c4")))                    # unknown prices: no cost
 
     def test_says_when_the_person_has_heard_nothing(self):
         start = datetime.now(timezone.utc).isoformat()

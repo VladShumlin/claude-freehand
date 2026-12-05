@@ -35,6 +35,9 @@ class Sandbox(unittest.TestCase):
                     "TMPDIR": str(self.tmp)}
 
     def tearDown(self):
+        for folder in self.tmp.glob("claude-freehand-share.*"):        # a run's read-only copy of share/
+            for path in [folder, *folder.rglob("*")]:
+                path.chmod(path.stat().st_mode | stat.S_IWUSR)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def write_exe(self, name, text):

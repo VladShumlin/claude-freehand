@@ -46,6 +46,20 @@ class Shell(unittest.TestCase):
         self.assertEqual(rows[0]["out_chars"], len("hi\n[exit 0]"))
         self.assertGreaterEqual(rows[2]["seconds"], 1)
 
+    def test_calls_of_one_reply_at_the_same_time_and_a_job_left_running(self):
+        started = time.monotonic()
+        self.serve({"command": "sleep 2"}, {"command": "sleep 2"},
+                   {"command": f"(sleep 4; echo done > {self.tmp}/job) > /dev/null 2>&1 &"})
+        self.assertLess(time.monotonic() - started, 3.5)                     # neither the sleeps nor the job waited
+        self.assertFalse((self.tmp / "job").exists())
+        time.sleep(3)
+        self.assertEqual((self.tmp / "job").read_text(), "done\n")
+
+    def test_progress_setting_is_the_sessions_own(self):
+        [content] = self.serve({"command": "echo ${CLAUDE_FREEHAND_PROGRESS-unset}"},
+                               env={"CLAUDE_FREEHAND_PROGRESS": "1"})
+        self.assertEqual(content[0]["text"], "unset\n[exit 0]")
+
     def test_the_model_sets_the_time(self):
         started = time.monotonic()
         quick, = self.serve({"command": "echo started; sleep 30", "timeout_s": 1})

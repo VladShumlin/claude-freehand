@@ -9,7 +9,7 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 190 words that describe the runtime, plus one line per skill and MCP server |
+| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 230 words that describe the runtime, plus one line per skill and MCP server |
 | **Tools** | Its own, each with rules in its description | One: `bash(command, timeout_s, view)`, about 150 tokens ([`share/shell.py`](../share/shell.py)) |
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
@@ -66,7 +66,7 @@ Your own switches:
 Each turn that runs commands, the model gets one line with a result ([`share/meter.py`](../share/meter.py)):
 
 ```
-[meter] turn 7 · context 23.4K of 1M · session in 120.1K (83% cached) out 4.2K · 1m 52s
+[meter] turn 7 · context 23.4K of 1M · session in 120.1K (83% cached) out 4.2K · $0.27 · 1m 52s
 ```
 
 | Part | Meaning |
@@ -74,6 +74,7 @@ Each turn that runs commands, the model gets one line with a result ([`share/met
 | `turn 7` | Model calls so far |
 | `context 23.4K of 1M` | The latest request and the window it fills. Nothing compacts it before it is full |
 | `session in … out …` | Tokens over the session, with the share read from the cache |
+| `$0.27` | What those tokens cost at API prices, from a table in `meter.py`; left out for a model it does not list. A subscription is not charged per token, but each turn reads the whole context again, so a large context costs on every turn |
 | `1m 52s` | Time since the session began |
 
 In an interactive session it also says when you have heard nothing for 5 replies or 60 seconds, at most three times
@@ -121,8 +122,9 @@ each piece works and for looking back at a run. The prompt tells the model where
 | `handoffs.log` | Each handoff: the old and new session ids and the message |
 | `summary.json` | Written when the launcher ends: per session turns, tokens, context and minutes; the commands' totals; the exit |
 
-Each run also starts from its own copy of `share/` in `$TMPDIR/claude-freehand/<session id>/`, so updating
-`claude-freehand` does not change the hooks of a session that is running.
+Each run also starts from its own read-only copy of `share/`, in a folder of `$TMPDIR` apart from the run's own, so
+updating `claude-freehand` does not change the hooks of a session that is running, and the model is not told to
+write where they are. Both folders go when the run ends.
 
 ## Checking it on your project
 
@@ -152,7 +154,7 @@ tests are in `evals/behaviours.py`.
 | One `bash` tool, timeouts up to 24 hours | The same, served over MCP. Claude Code adds about 2,400 tokens of framing per request that no flag removes |
 | One line per skill | The same |
 | MCP servers reached from bash | `claude-freehand mcp`, Freehand's client, reading the servers set up for Claude Code |
-| A meter with context, tokens, cost and time | The same without cost, which a subscription does not charge per token |
+| A meter with context, tokens, cost and time | The same, the cost at API prices |
 | Images added to the transcript | `bash`'s `view` |
 | No approval prompts, no sandbox | Auto mode: a classifier stops destructive commands. No sandbox |
 | Environment filtering, off by default | Secrets hidden, on by default |

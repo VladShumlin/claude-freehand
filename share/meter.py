@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """claude-freehand's meter: after each turn that runs a tool, one line the model sees (PostToolUse additionalContext)
-with the turn, the context size and the window, the session's tokens with their cached share, and the elapsed time, read
-from the transcript. It must never break the loop, so any failure prints nothing; with the run log on, each line or
-failure also goes to meter.log. In an interactive session (CLAUDE_FREEHAND_PROGRESS=1) the line also says when the
-person has heard nothing for 5 replies or 60 seconds, at most 3 times per message of theirs, as Freehand's progress
-reminders."""
+with the turn, the context size and the window, the session's tokens with their cached share, their cost at API prices,
+and the elapsed time, read from the transcript. It must never break the loop, so any failure prints nothing; with the
+run log on, each line or failure also goes to meter.log. In an interactive session (CLAUDE_FREEHAND_PROGRESS=1) the
+line also says when the person has heard nothing for 5 replies or 60 seconds, at most 3 times per message of theirs, as
+Freehand's progress reminders."""
 import json
 import os
 import sys
@@ -14,6 +14,24 @@ from datetime import datetime, timezone
 
 # Every model the launcher runs (Opus or stronger) has a 1M-token window; nothing compacts the context before it.
 WINDOW = int(os.environ.get("CLAUDE_FREEHAND_WINDOW") or 1_000_000)
+
+# Dollars per million tokens: input, output, cache read. Cache writes are 1.25x input (5 minutes) or 2x (1 hour).
+# The longest name that starts the model's id wins; a model not listed gets no cost.
+PRICES = {"claude-opus-5-5": (4, 20, 0.20), "claude-fable-5-2": (8, 40, 0.20), "claude-mythos-5-2": (8, 40, 0.20),
+          "claude-fable-5-1": (10, 50, 0.25), "claude-mythos-5-1": (10, 50, 0.25), "claude-fable-5": (10, 50, 1),
+          "claude-mythos-5": (10, 50, 1)}
+
+
+def cost(model: str, u: dict):
+    """A message's cost in dollars, or None when its model's prices are not known."""
+    name = max((n for n in PRICES if (model or "").startswith(n)), key=len, default=None)
+    if not name:
+        return None if any(isinstance(v, int) and v for v in u.values()) else 0.0
+    inp, out, read = PRICES[name]
+    hour = int((u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0)
+    written = int(u.get("cache_creation_input_tokens") or 0)
+    return (int(u.get("input_tokens") or 0) * inp + (written - hour) * 1.25 * inp + hour * 2 * inp
+            + int(u.get("cache_read_input_tokens") or 0) * read + int(u.get("output_tokens") or 0) * out) / 1e6
 
 
 def k(n: int) -> str:
@@ -122,7 +140,7 @@ def silence(records: list, state_dir: str):
 def main(event: dict) -> None:
     started = time.monotonic()
     call_id = str(event.get("tool_use_id") or "")
-    usages, first, turn = {}, None, None   # an assistant message is written once per content block: one usage per id
+    usages, models, first, turn = {}, {}, None, None  # a message is written once per content block: one usage per id
     records = []
     for line in read(event["transcript_path"], call_id):
         try:
@@ -135,6 +153,7 @@ def main(event: dict) -> None:
         msg = rec.get("message") if rec.get("type") == "assistant" else None
         if isinstance(msg, dict) and msg.get("usage") and msg.get("id"):
             usages[msg["id"]] = msg["usage"]
+            models[msg["id"]] = msg.get("model")
             if call_id and any(isinstance(b, dict) and b.get("id") == call_id for b in msg.get("content") or []):
                 turn = msg["id"]
     if not usages:
@@ -154,9 +173,11 @@ def main(event: dict) -> None:
     since = datetime.now(timezone.utc) - datetime.fromisoformat(first.replace("Z", "+00:00")) if first else None
     share = round(100 * cached / (fresh + cached)) if fresh + cached else 0
     window = f"{WINDOW / 1e6:g}M" if WINDOW >= 1_000_000 else k(WINDOW)
+    costs = [cost(models[m], u) for m, u in usages.items()]
     line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · "
-            f"session in {k(fresh + cached)} ({share}% cached) "
-            f"out {k(out)}" + (f" · {elapsed(since.total_seconds())}" if since else ""))
+            f"session in {k(fresh + cached)} ({share}% cached) out {k(out)}"
+            + ("" if None in costs else f" · ${sum(costs):.2f}")
+            + (f" · {elapsed(since.total_seconds())}" if since else ""))
     if os.environ.get("CLAUDE_FREEHAND_PROGRESS") == "1":
         quiet = silence(records, state_dir(event["transcript_path"]))
         if quiet:

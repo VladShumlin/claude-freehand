@@ -60,7 +60,7 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | A long default, plus what plugins, skills and memory add | [~190 words](share/prompt.md) that describe the runtime, no rules |
+| **Prompt** | A long default, plus what plugins, skills and memory add | [~230 words](share/prompt.md) that describe the runtime, no rules |
 | **Tools** | Dozens: built-in, plugin, MCP | One, [`bash`](share/shell.py): a command, its time limit (up to 24 hours), images to see |
 | **Context** | Compacted near the limit | Never trimmed for it: the model decides, and can [start fresh](#going-on-in-a-fresh-context) |
 | **Feedback** | A status line for you | A [meter line](#the-model-sees-what-it-spends) for the model |
@@ -74,7 +74,7 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 Nothing is trimmed from the context behind the model's back, so it is shown what it uses. After each turn that runs
 commands, a hook adds one line. In an interactive session it also says when you have heard nothing for a while.
 
-<p align="center"><img src="docs/figures/meter.svg" alt="A command's output followed by the meter line: turn, context size, session tokens with the cached share, output tokens, elapsed time" width="85%"></p>
+<p align="center"><img src="docs/figures/meter.svg" alt="A command's output followed by the meter line: turn, context size, session tokens with the cached share, output tokens, their cost, elapsed time" width="85%"></p>
 
 ## Going on in a fresh context
 

@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 from support import ROOT, Sandbox
 
@@ -20,7 +21,8 @@ class Launcher(Sandbox):
         argv, prompt = self.run_launcher("-p", "task")
         self.assertEqual(argv[argv.index("--tools") + 1], "")               # none of Claude Code's own
         server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["freehand"]
-        self.assertEqual(server["args"], [str(self.pinned(argv) / "shell.py"), str(self.tmp.resolve())])
+        self.assertEqual(server["args"][1], str(self.tmp.resolve()))
+        self.assertEqual(Path(server["args"][0]).name, "shell.py")
         self.assertIn("\nTool: bash. ", prompt)
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--disable-slash-commands", argv)      # it would take /model, /compact and /clear away
@@ -44,6 +46,12 @@ class Launcher(Sandbox):
         # the same prompt in every folder: read from the cache
         self.assertNotIn(here, prompt.replace("/private", ""))
 
+    def test_says_sessions_can_be_started_from_bash(self):
+        _, prompt = self.run_launcher("-p", "task")
+        self.assertIn('`claude-freehand -p "<brief>"` starts a session like this one', prompt)
+        self.assertIn("Calls made in one reply run at the same time.", prompt)
+        self.assertIn("their cost at API prices", prompt)
+
     def test_interactive_note_only_when_interactive(self):
         _, headless = self.run_launcher("-p", "task")
         _, interactive = self.run_launcher()
@@ -52,15 +60,18 @@ class Launcher(Sandbox):
 
     def pinned(self, argv):
         """The run's own copy of share/, which its hooks and its bash use."""
-        sid = argv[argv.index("--session-id") + 1]
-        return self.tmp / "claude-freehand" / sid / "share"
+        return Path(json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["freehand"]["args"][0]).parent
 
-    def test_hooks_run_from_the_runs_own_copy(self):
+    def test_hooks_run_from_a_read_only_copy_apart_from_the_run_folder(self):
+        self.write_exe("claude", PINNED)
         argv, _ = self.run_launcher("-p", "task")
+        seen = self.call()["pinned"]
         settings = json.loads(argv[argv.index("--settings") + 1])
         command = settings["hooks"]["PostToolUse"][-1]["hooks"][0]["command"]
-        self.assertIn(str(self.pinned(argv) / "meter.py"), command)
-        self.assertEqual((self.pinned(argv) / "meter.py").read_text(), (ROOT / "share" / "meter.py").read_text())
+        self.assertIn(str(self.pinned(argv).resolve() / "meter.py"), command)
+        self.assertEqual(seen["meter"], (ROOT / "share" / "meter.py").read_text())
+        self.assertEqual((seen["writable"], seen["inside_run_dir"], seen["others"]), (False, False, 0))
+        self.assertFalse(self.pinned(argv).exists() or Path(seen["run_dir"]).exists())       # both go at the end
 
     def test_undo_hooks_around_each_turn(self):
         argv, _ = self.run_launcher("-p", "task")
@@ -178,6 +189,7 @@ class Launcher(Sandbox):
         proc.wait(timeout=10)
         [summary] = (self.home / ".local" / "state" / "claude-freehand" / "runs").glob("*/summary.json")
         self.assertEqual(json.loads(summary.read_text())["exit"], "stopped by a signal")
+        self.assertEqual(len(list(self.tmp.glob("claude-freehand-share.*"))), 1)    # kept for a claude still running
 
     def test_opus_or_stronger_only(self):
         self.link("claude-freehand")
@@ -201,6 +213,19 @@ class Launcher(Sandbox):
     def test_keys_hidden_turns_off(self):
         _, prompt = self.run_launcher("-p", "task", env={"CLAUDE_FREEHAND_HIDE_ENV": ""})
         self.assertNotIn("are removed from the commands", prompt)
+
+
+PINNED = r'''#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+share = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["freehand"]["args"][0].rsplit("/", 1)[0]
+run_dir = os.environ["CLAUDE_FREEHAND_RUN_DIR"]
+seen = {"meter": open(share + "/meter.py").read(), "writable": os.access(share, os.W_OK), "run_dir": run_dir,
+        "inside_run_dir": os.path.realpath(share).startswith(os.path.realpath(run_dir) + "/"),
+        "others": os.stat(share).st_mode & 0o077}
+with open(os.environ["STUB_LOG"], "w") as f:
+    json.dump({"argv": argv, "env": {}, "pinned": seen}, f)
+'''
 
 
 RELOADING = r'''#!/usr/bin/env python3

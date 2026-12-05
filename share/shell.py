@@ -50,7 +50,8 @@ def send(message: dict) -> None:
 
 
 def run(folder: str, command: str, timeout_s: int) -> tuple:
-    env = {**os.environ, "CLAUDE_CODE_SHELL": "bash"}
+    # CLAUDE_FREEHAND_PROGRESS is this session's: a claude-freehand started from a command sets its own
+    env = {**{k: v for k, v in os.environ.items() if k != "CLAUDE_FREEHAND_PROGRESS"}, "CLAUDE_CODE_SHELL": "bash"}
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen([str(HERE / "hide-env"), command], cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
