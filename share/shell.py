@@ -2,7 +2,8 @@
 """claude-freehand's one tool, `bash`, served to Claude Code over MCP (standard input and output) in place of its own
 tools. The model gives a command and the seconds it may take (1 to 86400, 120 when left out); it runs with bash in the
 folder the session started in, through share/hide-env, with empty standard input, and the result is its output with
-standard error, then its exit code. `view` attaches image files to the result.
+standard error, then its exit code. `view` attaches image files to the result. With the run log on, each command
+also gets a line in commands.log: its seconds, exit code and output size.
 
   shell.py <folder>
 """
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +49,7 @@ def send(message: dict) -> None:
         sys.stdout.flush()
 
 
-def run(folder: str, command: str, timeout_s: int) -> str:
+def run(folder: str, command: str, timeout_s: int) -> tuple:
     env = {**os.environ, "CLAUDE_CODE_SHELL": "bash"}
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen([str(HERE / "hide-env"), command], cwd=folder, env=env, stdin=subprocess.DEVNULL,
@@ -66,7 +68,19 @@ def run(folder: str, command: str, timeout_s: int) -> str:
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
     end = f"[exit {code}]" if code is not None else f"[stopped after {timeout_s} s]"
-    return text + ("" if not text or text.endswith("\n") else "\n") + end
+    return text + ("" if not text or text.endswith("\n") else "\n") + end, code
+
+
+def log(entry: dict) -> None:
+    folder = os.environ.get("CLAUDE_FREEHAND_LOG_DIR")
+    if not folder:
+        return
+    line = json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **entry}, ensure_ascii=False) + "\n"
+    try:
+        with write_lock, open(os.path.join(folder, "commands.log"), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
 
 
 def images(folder: str, paths: list) -> tuple:
@@ -95,8 +109,11 @@ def call(folder: str, request: dict) -> None:
         timeout_s = min(max(int(args.get("timeout_s") or DEFAULT_S), 1), MAX_S)
     except (TypeError, ValueError):
         timeout_s = DEFAULT_S
+    command, started = str(args.get("command") or ""), time.monotonic()
     try:
-        text = run(folder, str(args.get("command") or ""), timeout_s)
+        text, code = run(folder, command, timeout_s)
+        log({"seconds": round(time.monotonic() - started, 1), "exit": None if code is None else int(code),
+             "out_chars": len(text), "timeout_s": timeout_s, "command": command[:500]})
         blocks, notes = images(folder, args.get("view") or [])
         content, failed = [{"type": "text", "text": "\n".join([text, *notes])}, *blocks], False
     except Exception as exc:                               # an answer for every call, or the session waits on it

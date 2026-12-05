@@ -108,8 +108,8 @@ claude-freehand mcp call <server> <tool> '{…}' # one call
 
 ## The run log
 
-Each session writes what it did to `$TMPDIR/claude-freehand/<session id>/`, for checking that each piece works. The
-prompt tells the model where it is.
+Each run writes what it did to `~/.local/state/claude-freehand/runs/<session id>/`, kept 30 days, for checking that
+each piece works and for looking back at a run. The prompt tells the model where it is.
 
 | File | Holds |
 |---|---|
@@ -117,7 +117,12 @@ prompt tells the model where it is.
 | `settings.json` | The `--settings` the launcher passed |
 | `launch.json` | Folder, session id, defaults, your arguments and switches |
 | `meter.log` | Each meter line, or its error |
+| `commands.log` | Each command: its seconds, exit code, output size and first 500 characters |
 | `handoffs.log` | Each handoff: the old and new session ids and the message |
+| `summary.json` | Written when the launcher ends: per session turns, tokens, context and minutes; the commands' totals; the exit |
+
+Each run also starts from its own copy of `share/` in `$TMPDIR/claude-freehand/<session id>/`, so updating
+`claude-freehand` does not change the hooks of a session that is running.
 
 ## Checking it on your project
 

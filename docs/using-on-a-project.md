@@ -17,7 +17,7 @@ claude-freehand
 | A local MCP server reachable | `claude mcp add <name> -- <command>`, then `claude-freehand mcp list` |
 | To be asked before each command | `claude-freehand --permission-mode manual` |
 | To undo the last turn | `claude-freehand undo` |
-| What a run was given and did | `ls -t $TMPDIR/claude-freehand/` |
+| What a run was given and did | `ls -t ~/.local/state/claude-freehand/runs/` |
 
 ## What it picks up from your project
 
@@ -91,9 +91,9 @@ When the context gets large, the model can hand over to a fresh session that sta
 
 ## When a run goes wrong
 
-Look in its run log, `$TMPDIR/claude-freehand/<session id>/`: the exact prompt, the settings, and a meter line per
-command. Did the prompt hold the project's instructions and skills? Where did the context grow? The model knows where
-the log and its transcript are, so a brief can ask it to check its own run.
+Look in its run log, `~/.local/state/claude-freehand/runs/<session id>/`: the exact prompt, the settings, a line per
+command and the run's totals in `summary.json`. Did the prompt hold the project's instructions and skills? Where did
+the context grow? The model knows where the log and its transcript are, so a brief can ask it to check its own run.
 
 ## Model, effort and safety
 

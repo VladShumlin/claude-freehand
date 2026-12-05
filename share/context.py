@@ -143,7 +143,8 @@ def mcp_servers() -> list:
     known = mcp.servers()
     if not known:
         return []
-    launcher = "claude-freehand" if shutil.which("claude-freehand") else str(HERE.parent / "bin" / "claude-freehand")
+    launcher = ("claude-freehand" if shutil.which("claude-freehand")
+                else os.environ.get("CLAUDE_FREEHAND_BIN") or str(HERE.parent / "bin" / "claude-freehand"))
     command = f"{launcher} mcp"
     return [mcp.note(known, command)]
 

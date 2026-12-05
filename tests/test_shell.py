@@ -37,6 +37,15 @@ class Shell(unittest.TestCase):
         [content] = self.serve({"command": "pwd; echo oops >&2; exit 3"})
         self.assertEqual(content[0]["text"], f"{self.tmp}\noops\n[exit 3]")
 
+    def test_a_line_per_command_in_the_run_log(self):
+        self.serve({"command": "echo hi"}, {"command": "exit 4"}, {"command": "sleep 5", "timeout_s": 1},
+                   env={"CLAUDE_FREEHAND_LOG_DIR": str(self.tmp)})
+        rows = sorted((json.loads(x) for x in (self.tmp / "commands.log").read_text().splitlines()),
+                      key=lambda r: r["command"])
+        self.assertEqual([(r["command"], r["exit"]) for r in rows], [("echo hi", 0), ("exit 4", 4), ("sleep 5", None)])
+        self.assertEqual(rows[0]["out_chars"], len("hi\n[exit 0]"))
+        self.assertGreaterEqual(rows[2]["seconds"], 1)
+
     def test_the_model_sets_the_time(self):
         started = time.monotonic()
         quick, = self.serve({"command": "echo started; sleep 30", "timeout_s": 1})

@@ -50,8 +50,8 @@ def log(entry: dict) -> None:
 
 
 def state_dir(transcript: str) -> str:
-    """Where the meter keeps its per-turn markers: the run log, else a folder of its own per session."""
-    folder = os.environ.get("CLAUDE_FREEHAND_LOG_DIR") or os.path.join(
+    """Where the meter keeps its per-turn markers: the run's folder, else a folder of its own per session."""
+    folder = os.environ.get("CLAUDE_FREEHAND_RUN_DIR") or os.path.join(
         tempfile.gettempdir(), "claude-freehand-meter", os.path.splitext(os.path.basename(transcript))[0])
     os.makedirs(folder, exist_ok=True)
     return folder

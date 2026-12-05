@@ -1,0 +1,38 @@
+"""A run's totals: per session from Claude Code's transcripts, the commands from commands.log, and how it ended."""
+import json
+import subprocess
+import sys
+
+from support import ROOT, Sandbox
+
+
+def turn(mid, context, out, when):
+    return json.dumps({"type": "assistant", "timestamp": when, "message": {"id": mid, "usage": {
+        "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": context - 10,
+        "output_tokens": out}, "content": []}})
+
+
+class Summary(Sandbox):
+    def test_sessions_commands_and_exit(self):
+        log = self.tmp / "log"
+        log.mkdir()
+        (log / "launch.json").write_text(json.dumps({"session_id": "s1", "cwd": "/w", "time": "t"}))
+        (log / "handoffs.log").write_text(json.dumps({"from": "s1", "to": "s2", "message": "go on"}) + "\n")
+        (log / "commands.log").write_text("\n".join(json.dumps(c) for c in (
+            {"seconds": 60, "exit": 0}, {"seconds": 30, "exit": 2}, {"seconds": 30, "exit": None})) + "\n")
+        project = self.home / ".claude" / "projects" / "-w"
+        project.mkdir(parents=True)
+        (project / "s1.jsonl").write_text("\n".join([turn("a", 1000, 5, "2026-12-05T10:00:00Z"),
+                                                     turn("a", 1000, 5, "2026-12-05T10:00:01Z"),
+                                                     turn("b", 3000, 7, "2026-12-05T10:06:00Z")]) + "\n")
+        out = subprocess.run([sys.executable, str(ROOT / "share" / "summary.py"), str(log), "143"], env=self.env,
+                             capture_output=True, text=True, check=True)
+        data = json.loads((log / "summary.json").read_text())
+        self.assertEqual(json.loads(out.stdout), data)
+        first, second = data["sessions"]
+        self.assertEqual((first["id"], first["turns"], first["input_tokens"], first["output_tokens"]),
+                         ("s1", 2, 4000, 12))
+        self.assertEqual((first["context_end"], first["minutes"], first["cached_share"]), (3000, 6.0, 0.995))
+        self.assertEqual((second["id"], second["transcript"]), ("s2", None))
+        self.assertEqual(data["commands"], {"count": 3, "minutes": 2.0, "failed": 1, "stopped_at_limit": 1})
+        self.assertEqual(data["exit"], 143)

@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import time
 
 from support import ROOT, Sandbox
 
@@ -18,7 +20,7 @@ class Launcher(Sandbox):
         argv, prompt = self.run_launcher("-p", "task")
         self.assertEqual(argv[argv.index("--tools") + 1], "")               # none of Claude Code's own
         server = json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]["freehand"]
-        self.assertEqual(server["args"], [str(ROOT / "share" / "shell.py"), str(self.tmp.resolve())])
+        self.assertEqual(server["args"], [str(self.pinned(argv) / "shell.py"), str(self.tmp.resolve())])
         self.assertIn("\nTool: bash. ", prompt)
         self.assertIn("--strict-mcp-config", argv)
         self.assertNotIn("--disable-slash-commands", argv)      # it would take /model, /compact and /clear away
@@ -48,16 +50,22 @@ class Launcher(Sandbox):
         self.assertNotIn("interactive session", headless)
         self.assertIn("interactive session", interactive)
 
-    def test_meter_hook_points_into_the_checkout(self):
+    def pinned(self, argv):
+        """The run's own copy of share/, which its hooks and its bash use."""
+        sid = argv[argv.index("--session-id") + 1]
+        return self.tmp / "claude-freehand" / sid / "share"
+
+    def test_hooks_run_from_the_runs_own_copy(self):
         argv, _ = self.run_launcher("-p", "task")
         settings = json.loads(argv[argv.index("--settings") + 1])
         command = settings["hooks"]["PostToolUse"][-1]["hooks"][0]["command"]
-        self.assertIn(str(ROOT / "share" / "meter.py"), command)
+        self.assertIn(str(self.pinned(argv) / "meter.py"), command)
+        self.assertEqual((self.pinned(argv) / "meter.py").read_text(), (ROOT / "share" / "meter.py").read_text())
 
     def test_undo_hooks_around_each_turn(self):
         argv, _ = self.run_launcher("-p", "task")
         hooks = json.loads(argv[argv.index("--settings") + 1])["hooks"]
-        snapshot = str(ROOT / "share" / "snapshot.py")
+        snapshot = str(self.pinned(argv).resolve() / "snapshot.py")
         self.assertTrue(hooks["UserPromptSubmit"][-1]["hooks"][0]["command"].endswith(f"'{snapshot}' begin"))
         self.assertTrue(hooks["Stop"][-1]["hooks"][0]["command"].endswith(f"'{snapshot}' end"))
 
@@ -132,8 +140,11 @@ class Launcher(Sandbox):
     def test_run_log(self):
         argv, prompt = self.run_launcher("-p", "task")
         sid = argv[argv.index("--session-id") + 1]
-        log = self.tmp / "claude-freehand" / sid
+        log = self.home / ".local" / "state" / "claude-freehand" / "runs" / sid
         self.assertEqual((log / "prompt.txt").read_text().strip(), prompt.strip())
+        summary = json.loads((log / "summary.json").read_text())
+        self.assertEqual((summary["exit"], summary["sessions"][0]["id"]), (0, sid))
+        self.assertIn("commands.log a line per command", prompt)
         self.assertIn("meter.py", (log / "settings.json").read_text())
         launch = json.loads((log / "launch.json").read_text())
         self.assertEqual(launch["session_id"], sid)
@@ -145,8 +156,28 @@ class Launcher(Sandbox):
     def test_run_log_off(self):
         argv, prompt = self.run_launcher("-p", "task", env={"CLAUDE_FREEHAND_LOG": "0"})
         self.assertNotIn("run's log", prompt)
-        logs = [p.name for p in (self.tmp / "claude-freehand").rglob("*") if p.is_file()]
-        self.assertEqual(logs, [])
+        self.assertFalse((self.home / ".local" / "state" / "claude-freehand" / "runs").exists())
+
+    def test_logs_older_than_30_days_go(self):
+        runs = self.home / ".local" / "state" / "claude-freehand" / "runs"
+        for name, days in (("old", 40), ("recent", 2)):
+            (runs / name).mkdir(parents=True)
+            when = time.time() - days * 86400
+            os.utime(runs / name, (when, when))
+        self.run_launcher("-p", "task")
+        self.assertFalse((runs / "old").exists())
+        self.assertTrue((runs / "recent").exists())
+
+    def test_summary_when_stopped_by_a_signal(self):
+        self.write_exe("claude", "#!/bin/sh\nsleep 3\n")
+        self.link("claude-freehand")
+        proc = subprocess.Popen([str(self.bin / "claude-freehand"), "-p", "task"], env=self.env, cwd=self.tmp,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        proc.terminate()
+        proc.wait(timeout=10)
+        [summary] = (self.home / ".local" / "state" / "claude-freehand" / "runs").glob("*/summary.json")
+        self.assertEqual(json.loads(summary.read_text())["exit"], "stopped by a signal")
 
     def test_opus_or_stronger_only(self):
         self.link("claude-freehand")
@@ -215,7 +246,8 @@ class Handoff(Sandbox):
             for kept in ("-p", "--verbose", "b"):
                 self.assertIn(kept, call)
             self.assertEqual(call[call.index("--output-format") + 1], "json")
-        log = [json.loads(x) for x in next((self.tmp / "claude-freehand").glob("*/handoffs.log")).read_text()
+        runs = self.home / ".local" / "state" / "claude-freehand" / "runs"
+        log = [json.loads(x) for x in next(runs.glob("*/handoffs.log")).read_text()
                .splitlines()]
         self.assertEqual([(e["from"], e["to"], e["message"]) for e in log],
                          [(ids[0], ids[1], "handed over 1"), (ids[1], ids[2], "handed over 2")])

@@ -43,7 +43,7 @@ class Meter(Sandbox):
         rows = [json.dumps({"type": "user", "uuid": "u1", "timestamp": start, "message": {"content": "task"}})]
         rows += [assistant(f"m{i}", f"c{i}", 10, 0, 0, 5, start) for i in range(1, 6)]
         t.write_text("\n".join(rows) + "\n")
-        on = {"CLAUDE_FREEHAND_PROGRESS": "1", "CLAUDE_FREEHAND_LOG_DIR": str(self.tmp)}
+        on = {"CLAUDE_FREEHAND_PROGRESS": "1", "CLAUDE_FREEHAND_RUN_DIR": str(self.tmp)}
         self.assertNotIn("heard nothing", self.line(self.meter(t, "c5")))                  # not interactive
         self.assertIn("heard nothing from you for 0s (5 replies)", self.line(self.meter(t, "c5", on)))
         with t.open("a") as f:

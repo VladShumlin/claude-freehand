@@ -50,17 +50,22 @@ if [ -n "$model" ] && weak "$model"; then
   exit 2
 fi
 
-prompt="$(cat "$root/share/prompt.md")"
+# A copy of share/ per run, so its hooks keep the code it started with while the checkout changes.
+run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+run_dir="${TMPDIR:-/tmp}"; run_dir="${run_dir%/}/claude-freehand/$run_id"
+mkdir -p "$run_dir"
+cp -R "$root/share" "$run_dir/share"
+share="$run_dir/share"
+export CLAUDE_FREEHAND_BIN="$root/bin/claude-freehand"
+
+prompt="$(cat "$share/prompt.md")"
 prompt+=$'\n\n'"Today: $(date +%F). Platform: $(uname -s) $(uname -m)."
 
 # What bash can reach is described, never prescribed, and only when it is there.
-extra="$(python3 "$root/share/context.py" prompt 2>/dev/null || true)"
+extra="$(python3 "$share/context.py" prompt 2>/dev/null || true)"
 [ -n "$extra" ] && prompt+=$'\n\n'"$extra"
 # The prompt names variables, not the session id, so the next session in this folder reads it from the prompt cache.
-run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
-run_dir="${TMPDIR:-/tmp}"; run_dir="${run_dir%/}/claude-freehand/$run_id"
 if [ "$resumed" = 0 ]; then
-  mkdir -p "$run_dir"
   export CLAUDE_FREEHAND_SESSION="$run_id" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
     CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
   prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
@@ -71,10 +76,14 @@ if [ "$resumed" = 0 ]; then
 fi
 log=""
 if [ "${CLAUDE_FREEHAND_LOG:-1}" != 0 ]; then
-  log="$run_dir"
+  runs="${XDG_STATE_HOME:-$HOME/.local/state}/claude-freehand/runs"
+  mkdir -p "$runs"
+  find "$runs" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} + 2> /dev/null || true
+  log="$runs/$run_id"
   mkdir -p "$log"
   export CLAUDE_FREEHAND_LOG_DIR="$log"
-  files="prompt.txt is what you were given at the start, meter.log has a line per command"
+  files="prompt.txt is what you were given at the start, meter.log has the meter's lines, commands.log a line per "
+  files+="command with its seconds, exit code and output size"
   prompt+=$'\n\n'"This run's log is in \$CLAUDE_FREEHAND_LOG_DIR: $files."
 fi
 # Keys stay out of what commands print, as Freehand's shell_environment_policy does (on here by default).
@@ -105,7 +114,7 @@ fi
 [ "$effort" = 0 ] && defaults+=(--effort high)
 [ "$mode" = 0 ] && defaults+=(--permission-mode auto)
 
-settings="$(python3 "$root/share/context.py" settings)"
+settings="$(python3 "$share/context.py" settings)"
 
 export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 \
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
@@ -126,7 +135,7 @@ PY
 fi
 # One tool, share/shell.py's bash, in place of Claude Code's own.
 shell="$(python3 -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":"python3",
-"args":sys.argv[1:]}}}))' "$root/share/shell.py" "$PWD")"
+"args":sys.argv[1:]}}}))' "$share/shell.py" "$PWD")"
 base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-config --setting-sources project,local
   --settings "$settings")
 [ "$resumed" = 0 ] || exec claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@"
@@ -150,6 +159,8 @@ for a in "$@"; do
   case "$many" in *" $a "*) want=many ;; esac
 done
 
+# summary.json when the launcher ends, also when it is stopped by a signal
+[ -z "$log" ] || trap 'python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true' EXIT
 status=0
 claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} --session-id "$run_id" "$@" || status=$?
 while [ -f "$run_dir/handoff" ]; do
@@ -159,12 +170,13 @@ while [ -f "$run_dir/handoff" ]; do
   from="$CLAUDE_FREEHAND_SESSION"
   CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
   [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-"from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3][:2000]}))' \
+"from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3]}))' \
     "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
   status=0
   claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
     -- "$next" \
     || status=$?
 done
+finished="$status"
 exit "$status"
 }

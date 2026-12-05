@@ -65,7 +65,7 @@ class Run:
                       for b in (e.get("message") or {}).get("content") or [] if b.get("type") == "tool_use"]
         self.commands = [str((c.get("input") or {}).get("command", "")) for c in self.calls]
         sid = self.init.get("session_id", "")
-        self.log = tmp / "claude-freehand" / sid if sid else None
+        self.log = tmp / "state" / "claude-freehand" / "runs" / sid if sid else None
 
     def lines(self, name):
         path = self.log / name if self.log else None
@@ -91,7 +91,8 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
     """One headless run, watched: killed at cap_s seconds or past cap_tokens input tokens (cached included), and, with
     watch_by=(seconds, tokens), at that point if the file `watch` does not exist yet. With a label, each tool call is
     printed as it happens, and each change to `watch`. tick(seconds, input tokens) is called twice a second."""
-    env = {**os.environ, "TMPDIR": str(tmp), "PYTHONDONTWRITEBYTECODE": "1", **(extra_env or {})}
+    env = {**os.environ, "TMPDIR": str(tmp), "XDG_STATE_HOME": str(tmp / "state"), "PYTHONDONTWRITEBYTECODE": "1",
+           **(extra_env or {})}
     env.pop("CLAUDE_FREEHAND_LOG", None)
     argv = [*ARMS.get(arm, [arm]), "-p", task, "--model", model, "--effort", "high", "--permission-mode", "auto",
             "--output-format", "stream-json", "--verbose"]
