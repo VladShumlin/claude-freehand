@@ -134,7 +134,8 @@ base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-co
 # A handoff starts a fresh session with the defaults and these of your flags; the rest, the task among them, belong to
 # the first session only.
 flag=" -p --print --verbose --dangerously-skip-permissions "
-one=" --model --effort --permission-mode --output-format "
+one=" --model --effort --permission-mode --permission-prompts --output-format --max-budget-usd "
+one+=" --settings --setting-sources --append-system-prompt "
 many=" --add-dir --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
 kept=(); want=""
 for a in "$@"; do

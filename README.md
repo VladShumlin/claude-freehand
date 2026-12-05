@@ -79,8 +79,8 @@ commands, a hook adds one line. In an interactive session it also says when you 
 ## Going on in a fresh context
 
 When the context grows, the model writes the message it wants to continue from and ends its turn. The launcher starts
-a new session with the same prompt, so it begins from the cache, holding only that message. It keeps `-p`, `--model`,
-`--effort`, `--permission-mode`, `--output-format`, `--add-dir` and tool rules; other flags stay with the first session.
+a new session with the same prompt, so it begins from the cache, holding only that message. It keeps `-p`, the model,
+effort, permission and budget flags, `--settings`, `--add-dir` and tool rules; other flags stay with the first session.
 
 <p align="center"><img src="docs/figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
 

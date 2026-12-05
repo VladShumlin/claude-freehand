@@ -227,6 +227,12 @@ class Handoff(Sandbox):
             self.assertNotIn(gone, calls[1])
         self.assertIn("--model=claude-opus-5-5", calls[1])
 
+    def test_limits_carry_over(self):
+        _, calls = self.launch("--max-budget-usd", "5", "--settings", "s.json", "-p", "the task", handoffs=1)
+        pairs = list(zip(calls[1], calls[1][1:]))
+        self.assertIn(("--max-budget-usd", "5"), pairs)
+        self.assertIn(("--settings", "s.json"), pairs)
+
     def test_exit_status_and_no_handoff_when_resuming(self):
         proc, calls = self.launch("-p", "task", exit_code=3)
         self.assertEqual((proc.returncode, len(calls)), (3, 1))
