@@ -56,9 +56,9 @@ Your own switches:
 <p align="center"><img src="figures/turn.svg" alt="One turn: an undo point, then the model runs commands through your Bash rules and without your keys, each result coming back with the meter line, until it replies; then another undo point" width="100%"></p>
 
 - **Your `Bash(...)` ask and allow rules** ([`share/permits.py`](../share/permits.py)) are applied to `bash` as Claude
-  Code applies them to its own Bash. A command is split at `;`, `&`, `&&`, `||`, `|`. Deny rules are not applied:
-  matching a command's text cannot hold it back, since the same command can be written many ways. Auto mode's
-  classifier, or `--permission-mode manual`, is what stops a command.
+  Code applies them to its own Bash. A command is split at `;`, `&`, `&&`, `||`, `|`. A deny rule does not block a
+  command, since the same command can be written many ways; it only keeps your allow rules from letting it through.
+  Auto mode's classifier, or `--permission-mode manual`, is what stops a command.
 - **Secrets hidden** ([`share/shell.py`](../share/shell.py)) runs each command without the matching variables, and
   keeps them in a private file for `claude-freehand mcp`. It is not a sandbox: a `.env` file stays readable.
 - **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). `view` attaches

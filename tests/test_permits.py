@@ -1,4 +1,4 @@
-"""Your Bash(...) rules for the bash tool: ask wins over allow, allow needs every part, deny is not applied."""
+"""Your Bash(...) rules for the bash tool: ask wins over allow, allow needs every part, deny only withholds allow."""
 import json
 import os
 import subprocess
@@ -18,7 +18,8 @@ class Permits(unittest.TestCase):
         self.home = self.tmp / "home"
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".claude" / "settings.json").write_text(json.dumps(
-            {"permissions": {"deny": ["Bash(git push:*)"], "allow": ["Bash(npm test:*)", "Bash(ls)", "Read"]}}))
+            {"permissions": {"deny": ["Bash(git push:*)"],
+                             "allow": ["Bash(npm test:*)", "Bash(ls)", "Bash(git:*)", "Read"]}}))
         (self.tmp / ".claude").mkdir()
         (self.tmp / ".claude" / "settings.json").write_text(json.dumps(
             {"permissions": {"deny": ["Bash(rm:*)"], "ask": ["Bash(npm publish *)", "Bash(rm -rf:*)"]}}))
@@ -38,6 +39,8 @@ class Permits(unittest.TestCase):
     def test_deny_rules_are_left_to_claude_code(self):
         self.assertIsNone(self.decide("echo hi; git push origin main"))
         self.assertIsNone(self.decide("cd x && rm -f a"))
+        self.assertIsNone(self.decide("git push origin main"))             # Bash(git:*) does not let it through
+        self.assertEqual(self.decide("git status"), "allow")
 
     def test_the_rest_is_left_to_claude_code(self):
         self.assertIsNone(self.decide("npm test; curl example.com"))      # one part not allowed

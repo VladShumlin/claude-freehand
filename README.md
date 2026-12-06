@@ -219,7 +219,8 @@ The report goes to `~/.local/state/claude-freehand/evals/`. [Details](docs/how-i
 ## Safety
 
 It runs in Claude Code's auto mode: routine commands run, a classifier stops destructive ones. Your `Bash(...)` ask and
-allow rules apply to `bash`; deny rules do not, since matching a command's text cannot stop it. Nothing is sandboxed.
+allow rules apply to `bash`; a deny rule only keeps an allow rule from letting a command through, since matching a
+command's text cannot stop it. Nothing is sandboxed.
 Variables named `*KEY*`, `*SECRET*`, `*TOKEN*` (except Claude Code's sign-in) are removed from the model's commands,
 so they do not end up in output by accident (`CLAUDE_FREEHAND_HIDE_ENV` sets the patterns; empty turns it off). That
 is not a security boundary: `.env` files and `gh auth token` stay within reach. Use `--permission-mode manual` to be

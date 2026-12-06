@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Your Bash(...) ask and allow rules for claude-freehand's bash tool (share/shell.py), as a PreToolUse hook: Claude
 Code applies them to its own Bash tool only. Rules come from ~/.claude/settings.json and the folder's
-.claude/settings.json and .claude/settings.local.json. A command is split at ;, &, &&, ||, | and new lines: ask if any
-part matches an ask rule, allow only if every part matches an allow rule and none runs a command inside another ($(…),
-backquotes, <(…) or >(…)); otherwise Claude Code decides, as for any tool (auto mode's check, or asking you). Deny
-rules are not applied to bash: matching text cannot hold a command back, since bash can say the same command many
-ways. Rule forms, as in Claude Code: Bash (every command), Bash(git push:*) (that command and its arguments),
-Bash(npm run *) (* matches anything), Bash(make test) (exactly that)."""
+.claude/settings.json and .claude/settings.local.json. A command is split at ;, &, &&, ||, | and new lines: ask if
+any part matches an ask rule, allow only if every part matches an allow rule, none matches a deny rule and none runs a
+command inside another ($(…), backquotes, <(…) or >(…)); otherwise Claude Code decides, as for any tool (auto mode's
+check, or asking you). Deny rules do not block bash: matching text cannot hold a command back, since bash can say
+the same command many ways. They only keep your allow rules from letting a command through. Rule forms, as in Claude
+Code: Bash (every command), Bash(git push:*) (that command and its arguments), Bash(npm run *) (* matches anything),
+Bash(make test) (exactly that)."""
 import fnmatch
 import json
 import re
 import sys
 from pathlib import Path
 
-ORDER = ("ask", "allow")
+ORDER = ("deny", "ask", "allow")
 
 
 def rules(cwd: Path) -> dict:
@@ -56,7 +57,8 @@ def decide(command: str, found: dict):
         if any(matches(pattern, p) for p in split + inner):
             return "ask", rule
     nested = any(s in command for s in ("$(", "`", "<(", ">("))
-    if split and not nested and all(any(matches(pat, p) for _, pat in found["allow"]) for p in split):
+    denied = any(matches(pattern, p) for _, pattern in found["deny"] for p in split + inner)
+    if split and not nested and not denied and all(any(matches(pat, p) for _, pat in found["allow"]) for p in split):
         return "allow", "your allow rules"
     return None, None
 
