@@ -117,10 +117,11 @@ class Caps(unittest.TestCase):
         log.mkdir(parents=True)
         (log / "launch.json").write_text(json.dumps({"session_id": sid}))
         projects = self.tmp / "projects"
-        (projects / "-x").mkdir(parents=True)
+        ours = projects / run.cleanup.encoded(self.tmp)
+        ours.mkdir(parents=True)
         u = {"input_tokens": 1000, "cache_read_input_tokens": 1_000_000, "output_tokens": 1000}
         msg = {"type": "assistant", "message": {"id": "n1", "model": "claude-opus-5-5", "usage": u}}
-        (projects / "-x" / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n" + json.dumps(msg) + "\n")   # 2 blocks
+        (ours / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n" + json.dumps(msg) + "\n")   # 2 blocks
         saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, projects
         try:
             r = self.run_fake(30, 0, FAKE_MESSAGES=1, FAKE_TOKENS=100)
@@ -131,14 +132,32 @@ class Caps(unittest.TestCase):
         self.assertEqual((s["nested_sessions"], s["input_tokens"], s["output_tokens"]), (1, 1_001_000, 1000))
         self.assertAlmostEqual(s["api_usd"], run.price()("claude-opus-5-5", u), places=4)
 
-    def test_nested_tokens_count_toward_the_token_cap(self):
-        log = self.tmp / "state" / "claude-freehand" / "runs" / "nested"
+    def test_a_session_of_yours_named_in_a_nested_log_is_left_alone(self):
+        yours, made_up = "99999999-2222-3333-4444-555555555555", "../../x"
+        log = self.tmp / "state" / "claude-freehand" / "runs" / "r"
         log.mkdir(parents=True)
-        (log / "launch.json").write_text(json.dumps({"session_id": "nested"}))
+        (log / "launch.json").write_text(json.dumps({"session_id": yours}))
+        (log / "handoffs.log").write_text(json.dumps({"to": made_up}) + "\n")
         projects = self.tmp / "projects"
-        (projects / "-x").mkdir(parents=True)
+        (projects / "-Users-me-code").mkdir(parents=True)
+        msg = {"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 5000}}}
+        (projects / "-Users-me-code" / f"{yours}.jsonl").write_text(json.dumps(msg) + "\n")
+        saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, projects
+        try:
+            inner = run.nested(self.tmp, "own", self.tmp)
+        finally:
+            run.cleanup.PROJECTS = saved
+        self.assertEqual((inner["sessions"], inner["input_tokens"]), ([], 0))
+
+    def test_nested_tokens_count_toward_the_token_cap(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        log = self.tmp / "state" / "claude-freehand" / "runs" / sid
+        log.mkdir(parents=True)
+        (log / "launch.json").write_text(json.dumps({"session_id": sid}))
+        projects = self.tmp / "projects"
+        (projects / run.cleanup.encoded(self.tmp)).mkdir(parents=True)
         msg = {"type": "assistant", "message": {"id": "n1", "usage": {"input_tokens": 5000}}}
-        (projects / "-x" / "nested.jsonl").write_text(json.dumps(msg) + "\n")
+        (projects / run.cleanup.encoded(self.tmp) / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n")
         first, rest = self.fake.read_text().split("\n", 2)[1:]
         init = "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'own'}), flush=True)"
         self.fake.write_text(f"#!/usr/bin/env python3\n{first}\n{init}\n{rest}")

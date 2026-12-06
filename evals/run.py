@@ -74,11 +74,14 @@ def price():
         return lambda model, usage: None
 
 
-def nested(tmp, own):
+def nested(tmp, own, work=None):
     """The sessions of the runs started from inside this one (a claude-freehand -p from its commands), read from their
-    run logs under tmp and their transcripts: their ids, input tokens (cached included), output tokens and cost."""
+    run logs under tmp and their transcripts: their ids, input tokens (cached included), output tokens and cost. The
+    agent writes those logs, so a session counts only when no transcript of it is outside this run's folders: one of
+    yours named there is neither counted nor removed."""
     out = {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
     runs = tmp / "state" / "claude-freehand" / "runs"
+    marks = [cleanup.encoded(p) for p in (tmp, work) if p]
     cost = None
     for log in sorted(runs.iterdir()) if runs.is_dir() else []:
         if log.name == own or not log.is_dir():
@@ -88,11 +91,13 @@ def nested(tmp, own):
         except (OSError, ValueError):
             launch = {}
         for sid in [launch.get("session_id") or log.name] + [h.get("to") for h in jsonl(log / "handoffs.log")]:
-            if not sid:
+            found = list(cleanup.PROJECTS.glob(f"*/{sid}.jsonl")) if cleanup.SESSION.match(str(sid)) else None
+            if found is None or sid in out["sessions"] or any(
+                    not any(f.parent.name == m or f.parent.name.startswith(m + "-") for m in marks) for f in found):
                 continue
             out["sessions"].append(sid)
             usage = {}
-            for transcript in cleanup.PROJECTS.glob(f"*/{sid}.jsonl"):
+            for transcript in found:
                 for rec in jsonl(transcript):
                     m = rec.get("message") if rec.get("type") == "assistant" else None
                     if isinstance(m, dict) and m.get("id") and isinstance(m.get("usage"), dict):
@@ -204,7 +209,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
         time.sleep(0.5)
         own = next((e.get("session_id") for e in events if e.get("subtype") == "init"), None)
         if own and time.monotonic() - polled > 5:
-            polled, inner = time.monotonic(), nested(tmp, own)["input_tokens"]
+            polled, inner = time.monotonic(), nested(tmp, own, work)["input_tokens"]
         if tick:
             tick(time.monotonic() - started, spent())
         if watch and label:
@@ -243,7 +248,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
     with LOCK:
         CHILDREN.discard(proc)
     own = next((e.get("session_id") for e in events if e.get("subtype") == "init"), None)
-    inner = nested(tmp, own)
+    inner = nested(tmp, own, work)
     footprint.saw(events + [{"session_id": sid} for sid in inner["sessions"]])
     r = Run(work, tmp, events, seconds, "".join(err)[-2000:], inner)
     r.capped, r.tokens = capped, sum(per_message.values()) + inner["input_tokens"]
