@@ -45,6 +45,7 @@ Your own switches:
 | `CLAUDE_FREEHAND_HIDE_ENV` | `*KEY*:*SECRET*:*TOKEN*` | Variables hidden from commands; empty turns it off. Claude Code's own sign-in variables stay |
 | `CLAUDE_FREEHAND_PROGRESS` | `1` interactive, `0` headless | Tells the model what you see, and adds silence reminders to the meter |
 | `CLAUDE_FREEHAND_USER_SKILLS` | `1` | `0` leaves your own skills out of the prompt |
+| `CLAUDE_FREEHAND_PERMISSION_MODE` | `bypassPermissions` | The default `--permission-mode`. A run started from a session's commands gets that session's |
 | `CLAUDE_FREEHAND_USER_SETTINGS` | `1` | `0` leaves out your `~/.claude/settings.json` and `~/.claude/CLAUDE.md` |
 | `CLAUDE_FREEHAND_WINDOW` | 1M | The context window the meter reports |
 | `CLAUDE_FREEHAND_UNDO` | `1` | `0` turns undo off |

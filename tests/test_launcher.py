@@ -146,6 +146,14 @@ class Launcher(Sandbox):
         self.assertEqual(argv.count("--effort"), 1)
         self.assertEqual(argv.count("--permission-mode"), 1)
 
+    def test_a_run_started_from_a_session_keeps_its_permission_mode(self):
+        self.run_launcher("-p", "task", "--permission-mode", "manual")
+        self.assertEqual(self.call()["env"]["CLAUDE_FREEHAND_PERMISSION_MODE"], "manual")
+        argv, _ = self.run_launcher("-p", "worker", env={"CLAUDE_FREEHAND_PERMISSION_MODE": "manual"})
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.run_launcher("-p", "task", "--dangerously-skip-permissions")
+        self.assertEqual(self.call()["env"]["CLAUDE_FREEHAND_PERMISSION_MODE"], "bypassPermissions")
+
     def test_mcp_servers_listed_only_when_set_up(self):
         _, none = self.run_launcher("-p", "task")
         self.assertNotIn("<mcp_servers>", none)

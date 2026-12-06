@@ -28,9 +28,10 @@ if [ "${1-}" = undo ]; then
   exec python3 "$root/share/snapshot.py" "$@"
 fi
 
-print=0; model=""; effort=0; mode=0; resumed=0; prev=""
+print=0; model=""; effort=0; mode=0; pmode=""; resumed=0; prev=""
 for a in "$@"; do
   [ "$prev" = --model ] && model="$a"
+  [ "$prev" = --permission-mode ] && pmode="$a"
   prev="$a"
   case "$a" in
     -p|--print) print=1 ;;
@@ -38,7 +39,9 @@ for a in "$@"; do
     --model=*) model="${a#--model=}" ;;
     --tools|--tools=*) echo "claude-freehand: its one tool is bash; run claude for Claude Code's own." >&2; exit 2 ;;
     --effort|--effort=*) effort=1 ;;
-    --permission-mode|--permission-mode=*|--dangerously-skip-permissions) mode=1 ;;
+    --permission-mode) mode=1 ;;
+    --permission-mode=*) mode=1; pmode="${a#--permission-mode=}" ;;
+    --dangerously-skip-permissions) mode=1; pmode=bypassPermissions ;;
   esac
 done
 
@@ -159,7 +162,12 @@ if [ -z "$model" ]; then
 fi
 [ "$effort" = 0 ] && defaults+=(--effort high)
 # No approval prompts, as in Freehand: commands run as you would run them. --permission-mode auto or manual checks them.
-[ "$mode" = 0 ] && defaults+=(--permission-mode bypassPermissions)
+# A run started from a session's commands keeps that session's mode.
+if [ "$mode" = 0 ]; then
+  pmode="${CLAUDE_FREEHAND_PERMISSION_MODE:-bypassPermissions}"
+  defaults+=(--permission-mode "$pmode")
+fi
+export CLAUDE_FREEHAND_PERMISSION_MODE="$pmode"
 
 export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 \
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
