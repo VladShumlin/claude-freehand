@@ -77,8 +77,8 @@ def price():
 def nested(tmp, own, work=None):
     """The sessions of the runs started from inside this one (a claude-freehand -p from its commands), read from their
     run logs under tmp and their transcripts: their ids, input tokens (cached included), output tokens and cost. The
-    agent writes those logs, so a session counts only when no transcript of it is outside this run's folders: one of
-    yours named there is neither counted nor removed."""
+    agent writes those logs, so a session counts only when it has a transcript and all of them are in this run's
+    folders: one of yours named there is neither counted nor removed."""
     out = {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
     runs = tmp / "state" / "claude-freehand" / "runs"
     marks = [cleanup.encoded(p) for p in (tmp, work) if p]
@@ -92,7 +92,7 @@ def nested(tmp, own, work=None):
             launch = {}
         for sid in [launch.get("session_id") or log.name] + [h.get("to") for h in jsonl(log / "handoffs.log")]:
             found = list(cleanup.PROJECTS.glob(f"*/{sid}.jsonl")) if cleanup.SESSION.match(str(sid)) else None
-            if found is None or sid in out["sessions"] or any(
+            if not found or sid in out["sessions"] or any(
                     not any(f.parent.name == m or f.parent.name.startswith(m + "-") for m in marks) for f in found):
                 continue
             out["sessions"].append(sid)

@@ -133,11 +133,11 @@ class Caps(unittest.TestCase):
         self.assertAlmostEqual(s["api_usd"], run.price()("claude-opus-5-5", u), places=4)
 
     def test_a_session_of_yours_named_in_a_nested_log_is_left_alone(self):
-        yours, made_up = "99999999-2222-3333-4444-555555555555", "../../x"
+        yours, made_up, untold = "99999999-2222-3333-4444-555555555555", "../../x", "88888888-2222-3333-4444-555555555555"
         log = self.tmp / "state" / "claude-freehand" / "runs" / "r"
         log.mkdir(parents=True)
         (log / "launch.json").write_text(json.dumps({"session_id": yours}))
-        (log / "handoffs.log").write_text(json.dumps({"to": made_up}) + "\n")
+        (log / "handoffs.log").write_text("".join(json.dumps({"to": t}) + "\n" for t in (made_up, untold)))
         projects = self.tmp / "projects"
         (projects / "-Users-me-code").mkdir(parents=True)
         msg = {"type": "assistant", "message": {"id": "m", "usage": {"input_tokens": 5000}}}
