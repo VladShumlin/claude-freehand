@@ -50,6 +50,7 @@ claude-freehand
 | A task run to the end without you | `claude-freehand -p "Fix the failing test in tests/test_cart.py"` |
 | The last session here, continued | `claude-freehand -c` |
 | What the last turn changed, put back | `claude-freehand undo` (in a session: `! claude-freehand undo`) |
+| Claude Code's classifier on each command | `claude-freehand --permission-mode auto` |
 | To be asked before each command | `claude-freehand --permission-mode manual` |
 
 Your project's `CLAUDE.md` or `AGENTS.md`, skills and settings carry over, and so do your own permission rules, hooks
@@ -67,7 +68,8 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 | **Skills, MCP servers** | Loaded as tools | Listed by name, read or called from the shell when wanted |
 | **Undo** | `/rewind`, for its editing tools | [`claude-freehand undo`](#undo), for whatever a turn's commands changed |
 | **Keys in the environment** | Visible to every command | `*KEY*`, `*SECRET*`, `*TOKEN*` removed from commands |
-| **Model** | Any | Opus or stronger, effort high, auto mode |
+| **Approvals** | Asks, or auto mode's classifier | None, as in Freehand |
+| **Model** | Any | Opus or stronger, effort high |
 
 ## The model sees what it spends
 
@@ -209,9 +211,8 @@ The report goes to `~/.local/state/claude-freehand/evals/`. [Details](docs/how-i
 
 ## Limits
 
-- **No editing the context in place.** Freehand's model rewrites its transcript. Claude Code can resume an edited one,
-  but auto mode refuses the edit as tampering, rightly, so the model [hands over](#going-on-in-a-fresh-context) to a
-  new session instead.
+- **No editing the context in place.** Freehand's model rewrites its transcript. A running Claude Code session does not
+  read its transcript again, so the model [hands over](#going-on-in-a-fresh-context) to a new session instead.
 - **Claude Code adds a few notes of its own** (a reminder about batching tool calls, account context). No switch.
 - **`/model` can still switch to a weaker model** inside a session; only the start is checked.
 - **A terminal tool.** No desktop-app browser pane or artifacts: a UI is checked through the project's own e2e or a
@@ -219,13 +220,14 @@ The report goes to `~/.local/state/claude-freehand/evals/`. [Details](docs/how-i
 
 ## Safety
 
-It runs in Claude Code's auto mode: routine commands run, a classifier stops destructive ones. Your `Bash(...)` ask and
-allow rules apply to `bash`; a deny rule only keeps an allow rule from letting a command through, since matching a
-command's text cannot stop it. Nothing is sandboxed.
+As in Freehand, the model's commands run without approval prompts and without a sandbox, as if you typed them
+(`--permission-mode bypassPermissions`). `--permission-mode auto` puts Claude Code's classifier in front of each
+command, and `--permission-mode manual` asks you first. Claude Code refuses the default as root, as in many
+containers: pass `--permission-mode auto` there.
 Variables named `*KEY*`, `*SECRET*`, `*TOKEN*` (except Claude Code's sign-in) are removed from the model's commands,
 so they do not end up in output by accident (`CLAUDE_FREEHAND_HIDE_ENV` sets the patterns; empty turns it off). That
-is not a security boundary: `.env` files and `gh auth token` stay within reach. Use `--permission-mode manual` to be
-asked first, and a container or VM for code you do not trust.
+is not a security boundary: `.env` files and `gh auth token` stay within reach. Use a container or VM for code you do
+not trust.
 
 ## Docs
 

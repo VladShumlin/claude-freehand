@@ -191,11 +191,11 @@ def turn():
          box(366, 40, 170, 70, [("the model", "b", 15)], kind="key"),
          box(720, 40, 130, 70, [("its reply", "b", 14)], r=35),
          box(886, 40, 150, 70, [("undo point", "b", 14), ("files saved", "muted", 12)])]
-    chain = [(260, "your Bash rules", "permits.py"), (430, "secrets hidden", "shell.py"),
-             (600, "the command", "bash, in your folder"), (770, "+ the meter line", "meter.py")]
+    chain = [(330, "secrets hidden", "shell.py"), (510, "the command", "bash, in your folder"),
+             (690, "+ the meter line", "meter.py")]
     for i, (x, t, sub) in enumerate(chain):
-        b.append(box(x, 190, 140, 70, [(t, "b", 13), (sub, "mono muted" if i != 2 else "muted", 11)],
-                     kind="key" if i == 3 else "box"))
+        b.append(box(x, 190, 140, 70, [(t, "b", 13), (sub, "mono muted" if i != 1 else "muted", 11)],
+                     kind="key" if i == 2 else "box"))
         if i:
             b.append(line([(x - 30, 225), (x - 4, 225)]))
     b.append(line([(144, 75), (176, 75)]))
@@ -203,14 +203,13 @@ def turn():
     b.append(line([(536, 75), (716, 75)], "edge acc"))
     b.append(label(626, 66, "no command: the turn ends", size=11))
     b.append(line([(850, 75), (882, 75)]))
-    b.append(line([(400, 110), (400, 150), (330, 150), (330, 186)], "edge acc"))
-    b.append(label(366, 142, "bash", "mono acc", 12))
-    b.append(line([(840, 186), (840, 150), (510, 150), (510, 114)], "edge acc"))
-    b.append(label(675, 142, "output, exit code and the meter; repeats", size=11))
-    b.append(label(525, 300, "A deny rule stops the command before it runs. A hook that fails never stops the session.",
-                   "muted", 13))
-    svg("turn", 1050, 320, "".join(b), "One turn: an undo point, then the model runs commands through your Bash rules "
-        "and without your keys, each result coming back with the meter line, until it replies; then another undo point")
+    b.append(line([(400, 110), (400, 186)], "edge acc"))
+    b.append(label(380, 152, "bash", "mono acc", 12, "end"))
+    b.append(line([(760, 186), (760, 150), (510, 150), (510, 114)], "edge acc"))
+    b.append(label(635, 142, "output, exit code and the meter; repeats", size=11))
+    b.append(label(525, 300, "No approval prompt, as in Freehand. A hook that fails never stops the session.", "muted", 13))
+    svg("turn", 1050, 320, "".join(b), "One turn: an undo point, then the model runs commands "
+        "without your keys, each result coming back with the meter line, until it replies; then another undo point")
 
 
 # ------------------------------------------------------------------------------------------------------ mcp

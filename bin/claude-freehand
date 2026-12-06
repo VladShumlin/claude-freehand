@@ -158,7 +158,8 @@ if [ -z "$model" ]; then
   defaults+=(--model "$m")
 fi
 [ "$effort" = 0 ] && defaults+=(--effort high)
-[ "$mode" = 0 ] && defaults+=(--permission-mode auto)
+# No approval prompts, as in Freehand: commands run as you would run them. --permission-mode auto or manual checks them.
+[ "$mode" = 0 ] && defaults+=(--permission-mode bypassPermissions)
 
 export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 \
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1

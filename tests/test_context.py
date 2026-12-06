@@ -95,7 +95,7 @@ class Context(Sandbox):
     def test_settings_without_user_settings(self):
         s = self.settings()
         self.assertEqual(list(s), ["hooks"])
-        self.assertEqual(sorted(s["hooks"]), ["PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"])
+        self.assertEqual(sorted(s["hooks"]), ["PostToolUse", "Stop", "UserPromptSubmit"])
         self.assertIn("meter.py", s["hooks"]["PostToolUse"][0]["hooks"][0]["command"])
         self.assertIn("handoff-hook", s["hooks"]["Stop"][0]["hooks"][0]["command"])
 

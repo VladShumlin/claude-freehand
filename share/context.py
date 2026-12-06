@@ -7,8 +7,8 @@
   context.py settings [<file or JSON>...]
                         the --settings JSON: your own permissions, hooks and env from ~/.claude/settings.json (user
                         settings are otherwise left out, because they also carry plugins), the --settings you gave the
-                        launcher merged in, plus the hooks: the meter, the permits check (permits.py), the handoff and
-                        undo's snapshots. Your hooks on Bash see bash.
+                        launcher merged in, plus the hooks: the meter, the handoff and undo's snapshots. Your hooks on
+                        Bash see bash.
 
 CLAUDE_FREEHAND_USER_SETTINGS=0 leaves out ~/.claude/settings.json and ~/.claude/CLAUDE.md.
 """
@@ -206,8 +206,6 @@ def settings(extra=()) -> dict:
     hooks = {event: [for_bash(e) for e in entries] for event, entries in (out.get("hooks") or {}).items()
              if isinstance(entries, list)}
     hooks.setdefault("PostToolUse", []).append({"matcher": BASH, "hooks": [run("python3", HERE / "meter.py")]})
-    # your Bash(...) ask and allow rules, for bash
-    hooks.setdefault("PreToolUse", []).append({"matcher": BASH, "hooks": [run("python3", HERE / "permits.py")]})
     hooks.setdefault("Stop", []).append({"hooks": [run(HERE / "handoff-hook")]})
     # undo: the files before and after each turn
     hooks.setdefault("UserPromptSubmit", []).append({"hooks": [run("python3", HERE / "snapshot.py", "begin")]})

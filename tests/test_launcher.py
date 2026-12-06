@@ -138,7 +138,7 @@ class Launcher(Sandbox):
         argv, _ = self.run_launcher("-p", "task")
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
         self.assertEqual(argv[argv.index("--effort") + 1], "high")
-        self.assertEqual(argv[argv.index("--permission-mode") + 1], "auto")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "bypassPermissions")
         argv, _ = self.run_launcher("-p", "task", "--model", "claude-fable-5-2", "--effort", "low",
                                     "--permission-mode", "manual")
         self.assertEqual(argv[argv.index("--model") + 1], "claude-fable-5-2")

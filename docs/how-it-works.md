@@ -31,8 +31,8 @@ neither the folder nor the session's temp folder, so sessions in different workt
 | `--system-prompt` | `share/prompt.md`, the date and platform, and what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers |
 | `--tools ""`, `--mcp-config`, `--strict-mcp-config` | No tool but `bash`. A `--tools` you pass is refused |
 | `--setting-sources project,local` | Leaves out your user settings, which carry plugins |
-| `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, permits, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
-| `--model`, `--effort high`, `--permission-mode auto` | Yours replace them when you pass them |
+| `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
+| `--model`, `--effort high`, `--permission-mode bypassPermissions` | Yours replace them when you pass them. No approval prompts, as in Freehand; `auto` adds Claude Code's classifier, `manual` asks you |
 | `--session-id` | So the prompt can name the session's transcript. A session you resume keeps its id, and the prompt stays the same |
 | `DISABLE_AUTO_COMPACT=1` | The context is the model's to manage |
 | `MCP_TOOL_TIMEOUT` (25 hours) | A command may run as long as the model allows, up to 24 hours |
@@ -53,12 +53,8 @@ Your own switches:
 
 ## One turn
 
-<p align="center"><img src="figures/turn.svg" alt="One turn: an undo point, then the model runs commands through your Bash rules and without your keys, each result coming back with the meter line, until it replies; then another undo point" width="100%"></p>
+<p align="center"><img src="figures/turn.svg" alt="One turn: an undo point, then the model runs commands without your keys, each result coming back with the meter line, until it replies; then another undo point" width="100%"></p>
 
-- **Your `Bash(...)` ask and allow rules** ([`share/permits.py`](../share/permits.py)) are applied to `bash` as Claude
-  Code applies them to its own Bash. A command is split at `;`, `&`, `&&`, `||`, `|`. A deny rule does not block a
-  command, since the same command can be written many ways; it only keeps your allow rules from letting it through.
-  Auto mode's classifier, or `--permission-mode manual`, is what stops a command.
 - **Secrets hidden** ([`share/shell.py`](../share/shell.py)) runs each command without the matching variables, and
   keeps them in a private file for `claude-freehand mcp`. It is not a sandbox: a `.env` file stays readable.
 - **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). `view` attaches
@@ -171,7 +167,7 @@ tests are in `evals/behaviours.py`.
 | MCP servers reached from bash | `claude-freehand mcp`, Freehand's client, reading the servers set up for Claude Code |
 | A meter with context, tokens, cost and time | The same, the cost at API prices |
 | Images added to the transcript | `bash`'s `view` |
-| No approval prompts, no sandbox | Auto mode: a classifier stops destructive commands. No sandbox |
+| No approval prompts, no sandbox | The same. `--permission-mode auto` or `manual` checks commands |
 | Environment filtering, off by default | Secrets hidden, on by default |
 | `/undo` | `claude-freehand undo`, the same per-turn snapshots |
 | Its own web interface, sessions and providers | Claude Code's sessions, Claude only, Opus or stronger |
