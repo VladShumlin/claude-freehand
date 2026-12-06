@@ -31,9 +31,9 @@ neither the folder nor the session's temp folder, so sessions in different workt
 | `--system-prompt` | `share/prompt.md`, the date and platform, and what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers |
 | `--tools ""`, `--mcp-config`, `--strict-mcp-config` | No tool but `bash`. A `--tools` you pass is refused |
 | `--setting-sources project,local` | Leaves out your user settings, which carry plugins |
-| `--settings` | Your own permissions, hooks and `env`, plus the meter, permits, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
+| `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, permits, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
 | `--model`, `--effort high`, `--permission-mode auto` | Yours replace them when you pass them |
-| `--session-id` | So the prompt can name the session's transcript |
+| `--session-id` | So the prompt can name the session's transcript. A session you resume keeps its id, and the prompt stays the same |
 | `DISABLE_AUTO_COMPACT=1` | The context is the model's to manage |
 | `MCP_TOOL_TIMEOUT` (25 hours) | A command may run as long as the model allows, up to 24 hours |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `..._BUNDLED_SKILLS`, `..._NONESSENTIAL_TRAFFIC` | No memory, built-in skills, telemetry or update checks (2.5–3 s saved at start) |
@@ -45,6 +45,7 @@ Your own switches:
 | `CLAUDE_FREEHAND_HIDE_ENV` | `*KEY*:*SECRET*:*TOKEN*` | Variables hidden from commands; empty turns it off. Claude Code's own sign-in variables stay |
 | `CLAUDE_FREEHAND_PROGRESS` | `1` interactive, `0` headless | Tells the model what you see, and adds silence reminders to the meter |
 | `CLAUDE_FREEHAND_USER_SKILLS` | `1` | `0` leaves your own skills out of the prompt |
+| `CLAUDE_FREEHAND_USER_SETTINGS` | `1` | `0` leaves out your `~/.claude/settings.json` and `~/.claude/CLAUDE.md` |
 | `CLAUDE_FREEHAND_WINDOW` | 1M | The context window the meter reports |
 | `CLAUDE_FREEHAND_UNDO` | `1` | `0` turns undo off |
 | `CLAUDE_FREEHAND_LOG` | `1` | `0` turns the run log off |
@@ -52,12 +53,14 @@ Your own switches:
 
 ## One turn
 
-<p align="center"><img src="figures/turn.svg" alt="One turn: an undo point, then the model runs commands through your Bash rules and hide-env, each result coming back with the meter line, until it replies; then another undo point" width="100%"></p>
+<p align="center"><img src="figures/turn.svg" alt="One turn: an undo point, then the model runs commands through your Bash rules and without your keys, each result coming back with the meter line, until it replies; then another undo point" width="100%"></p>
 
-- **Your `Bash(...)` rules** ([`share/permits.py`](../share/permits.py)) are applied to `bash` as Claude Code applies
-  them to its own Bash: a deny rule such as `Bash(git push:*)` still holds. A command is split at `;`, `&`, `&&`, `||`, `|`.
-- **Secrets hidden** ([`share/hide-env`](../share/hide-env)) runs each command without the matching variables. It is
-  not a sandbox: a `.env` file stays readable.
+- **Your `Bash(...)` ask and allow rules** ([`share/permits.py`](../share/permits.py)) are applied to `bash` as Claude
+  Code applies them to its own Bash. A command is split at `;`, `&`, `&&`, `||`, `|`. Deny rules are not applied:
+  matching a command's text cannot hold it back, since the same command can be written many ways. Auto mode's
+  classifier, or `--permission-mode manual`, is what stops a command.
+- **Secrets hidden** ([`share/shell.py`](../share/shell.py)) runs each command without the matching variables, and
+  keeps them in a private file for `claude-freehand mcp`. It is not a sandbox: a `.env` file stays readable.
 - **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). `view` attaches
   image files to the result, which is how the model sees a screenshot.
 
@@ -115,8 +118,8 @@ each piece works and for looking back at a run. The prompt tells the model where
 | File | Holds |
 |---|---|
 | `prompt.txt` | The whole system prompt |
-| `settings.json` | The `--settings` the launcher passed |
-| `launch.json` | Folder, session id, defaults, your arguments and switches |
+| `settings.json` | The `--settings` the launcher passed, with the names of its `env` but not their values |
+| `launch.json` | Folder, session id, the run's temp folders, defaults, your arguments and switches |
 | `meter.log` | Each meter line, or its error |
 | `commands.log` | Each command: its seconds, exit code, output size and first 500 characters |
 | `handoffs.log` | Each handoff: the old and new session ids and the message |
@@ -124,7 +127,7 @@ each piece works and for looking back at a run. The prompt tells the model where
 
 Each run also starts from its own read-only copy of `share/`, in a folder of `$TMPDIR` apart from the run's own, so
 updating `claude-freehand` does not change the hooks of a session that is running, and the model is not told to
-write where they are. Both folders go when the run ends.
+write where they are. Both folders stay 30 days, for reviewing the run, and `launch.json` names them.
 
 ## Checking it on your project
 

@@ -55,6 +55,32 @@ class Shell(unittest.TestCase):
         time.sleep(3)
         self.assertEqual((self.tmp / "job").read_text(), "done\n")
 
+    def test_keys_left_out_of_commands_and_kept_for_mcp(self):
+        mine = {"OPENAI_API_KEY": "k", "my_secret": "s", "npm_config_//r.example/:_authToken": "n", "A.B_SECRET": "d"}
+        env = {"CLAUDE_FREEHAND_HIDE_ENV": "*KEY*:*SECRET*:*TOKEN*", "ANTHROPIC_API_KEY": "a", "PLAIN": "p", **mine}
+        [content] = self.serve({"command": 'echo "${OPENAI_API_KEY-gone} ${my_secret-gone} ${ANTHROPIC_API_KEY} '
+                                           '$PLAIN"; env | grep -ci -e r.example -e a.b_secret; '
+                                           'python3 -c "import json,os;h=json.load(open('
+                                           'os.environ[\'CLAUDE_FREEHAND_HIDDEN\']));print(sorted(h.items()))"; '
+                                           'stat -f %Lp "$CLAUDE_FREEHAND_HIDDEN" 2>/dev/null || '
+                                           'stat -c %a "$CLAUDE_FREEHAND_HIDDEN"'}, env=env)
+        lines = content[0]["text"].splitlines()
+        self.assertEqual(lines[:2], ["gone gone a p", "0"])               # no unset errors, nothing leaked
+        hidden = dict(eval(lines[2]))
+        self.assertEqual({k: hidden.get(k) for k in mine}, mine)          # for claude-freehand mcp
+        self.assertNotIn("ANTHROPIC_API_KEY", hidden)
+        self.assertEqual(lines[3], "600")
+
+    def test_nothing_hidden_when_off_and_your_prefix_runs(self):
+        [off] = self.serve({"command": "echo $A_KEY ${CLAUDE_FREEHAND_HIDDEN-none}"},
+                           env={"CLAUDE_FREEHAND_HIDE_ENV": "", "A_KEY": "k"})
+        self.assertEqual(off[0]["text"], "k none\n[exit 0]")
+        prefix = self.tmp / "prefix"
+        prefix.write_text('#!/bin/sh\necho "prefix got: $1"\n')
+        prefix.chmod(0o755)
+        [wrapped] = self.serve({"command": "ls"}, env={"CLAUDE_CODE_SHELL_PREFIX": str(prefix)})
+        self.assertEqual(wrapped[0]["text"], "prefix got: ls\n[exit 0]")
+
     def test_progress_setting_is_the_sessions_own(self):
         [content] = self.serve({"command": "echo ${CLAUDE_FREEHAND_PROGRESS-unset}"},
                                env={"CLAUDE_FREEHAND_PROGRESS": "1"})

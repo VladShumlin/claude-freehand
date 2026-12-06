@@ -4,12 +4,18 @@
   context.py prompt     the lines appended to share/prompt.md: instructions Claude Code would not load in this mode
                         (your ~/.claude/CLAUDE.md, and AGENTS.md files), one line per skill, and the MCP servers bash
                         can reach. Nothing is printed for what is not there.
-  context.py settings   the --settings JSON: your own permissions, hooks and env from ~/.claude/settings.json (user
-                        settings are otherwise left out, because they also carry plugins), plus the hooks: the meter,
-                        the permits check (permits.py), the handoff and undo's snapshots. Your hooks on Bash see bash.
+  context.py settings [<file or JSON>...]
+                        the --settings JSON: your own permissions, hooks and env from ~/.claude/settings.json (user
+                        settings are otherwise left out, because they also carry plugins), the --settings you gave the
+                        launcher merged in, plus the hooks: the meter, the permits check (permits.py), the handoff and
+                        undo's snapshots. Your hooks on Bash see bash.
+
+CLAUDE_FREEHAND_USER_SETTINGS=0 leaves out ~/.claude/settings.json and ~/.claude/CLAUDE.md.
 """
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +25,7 @@ HOME = Path.home()
 HERE = Path(__file__).resolve().parent
 BASH = "mcp__freehand__bash"         # share/shell.py, as Claude Code names it
 MAX_CHARS = 40000      # per instructions file, as Freehand
+USER = os.environ.get("CLAUDE_FREEHAND_USER_SETTINGS", "1") != "0"
 
 
 def read_json(path: Path) -> dict:
@@ -52,7 +59,7 @@ def instructions(root: Path, cwd: Path) -> list:
     directory without a CLAUDE.md (its loader is off with nonessential traffic). A directory's CLAUDE.md is loaded by
     Claude Code itself, so it is not repeated."""
     found = []
-    for name in ("CLAUDE.md", "AGENTS.md"):
+    for name in ("CLAUDE.md", "AGENTS.md") if USER else ():
         mine = HOME / ".claude" / name
         if mine.is_file():
             found.append(("user_instructions", mine))
@@ -62,7 +69,10 @@ def instructions(root: Path, cwd: Path) -> list:
             found.append(("project_instructions", d / "AGENTS.md"))
     out = []
     for tag, path in found:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
         if len(text) > MAX_CHARS:
             text = text[:MAX_CHARS] + f"\n…[truncated; full file: {path}]"
         out.append(f'<{tag} path="{path}">\n{text.strip()}\n</{tag}>')
@@ -150,28 +160,70 @@ def mcp_servers() -> list:
 
 
 def for_bash(entry):
-    """A hook of yours on Bash, Claude Code's tool, sees bash too."""
+    """A hook of yours on Bash, Claude Code's tool, sees bash too: its matcher, a name list or a regular expression,
+    matches Bash."""
     matcher = entry.get("matcher") if isinstance(entry, dict) else None
-    if isinstance(matcher, str) and "Bash" in matcher.split("|"):
-        return {**entry, "matcher": f"{matcher}|{BASH}"}
-    return entry
+    if not isinstance(matcher, str):
+        return entry
+    try:
+        bash = "Bash" in matcher.split("|") or re.fullmatch(matcher, "Bash") is not None
+    except re.error:
+        bash = False
+    return {**entry, "matcher": f"{matcher}|{BASH}"} if bash else entry
 
 
-def settings() -> dict:
-    user = read_json(HOME / ".claude" / "settings.json")
-    out = {k: user[k] for k in ("permissions", "env") if isinstance(user.get(k), dict)}
-    hooks = {event: [for_bash(e) for e in entries] for event, entries in (user.get("hooks") or {}).items()
+def given(value: str) -> dict:
+    """A --settings value: a JSON string or a file's path."""
+    try:
+        data = json.loads(value)
+    except ValueError:
+        data = read_json(Path(value).expanduser())
+    return data if isinstance(data, dict) else {}
+
+
+def merged(into: dict, more: dict) -> dict:
+    """more on top of into: dicts merged, lists joined, anything else replaced."""
+    out = dict(into)
+    for k, v in more.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = merged(out[k], v)
+        elif isinstance(v, list) and isinstance(out.get(k), list):
+            out[k] = out[k] + v
+        else:
+            out[k] = v
+    return out
+
+
+def run(*words) -> dict:
+    return {"type": "command", "command": " ".join(shlex.quote(str(w)) for w in words)}
+
+
+def settings(extra=()) -> dict:
+    user = read_json(HOME / ".claude" / "settings.json") if USER else {}
+    out = {k: user[k] for k in ("permissions", "env", "hooks") if isinstance(user.get(k), dict)}
+    for value in extra:
+        out = merged(out, given(value))
+    hooks = {event: [for_bash(e) for e in entries] for event, entries in (out.get("hooks") or {}).items()
              if isinstance(entries, list)}
-    meter = {"type": "command", "command": f"python3 '{HERE / 'meter.py'}'"}
-    hooks.setdefault("PostToolUse", []).append({"matcher": BASH, "hooks": [meter]})
-    permits = {"type": "command", "command": f"python3 '{HERE / 'permits.py'}'"}   # your Bash(...) rules, for bash
-    hooks.setdefault("PreToolUse", []).append({"matcher": BASH, "hooks": [permits]})
-    handoff = {"type": "command", "command": f"'{HERE / 'handoff-hook'}'"}
-    hooks.setdefault("Stop", []).append({"hooks": [handoff]})
-    snapshot = f"python3 '{HERE / 'snapshot.py'}'"       # undo: the files before and after each turn
-    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [{"type": "command", "command": f"{snapshot} begin"}]})
-    hooks["Stop"].append({"hooks": [{"type": "command", "command": f"{snapshot} end"}]})
+    hooks.setdefault("PostToolUse", []).append({"matcher": BASH, "hooks": [run("python3", HERE / "meter.py")]})
+    # your Bash(...) ask and allow rules, for bash
+    hooks.setdefault("PreToolUse", []).append({"matcher": BASH, "hooks": [run("python3", HERE / "permits.py")]})
+    hooks.setdefault("Stop", []).append({"hooks": [run(HERE / "handoff-hook")]})
+    # undo: the files before and after each turn
+    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [run("python3", HERE / "snapshot.py", "begin")]})
+    hooks["Stop"].append({"hooks": [run("python3", HERE / "snapshot.py", "end")]})
     out["hooks"] = hooks
+    return out
+
+
+def sections(*makers) -> list:
+    """Each part of the prompt on its own, so one that fails leaves the others."""
+    out = []
+    for make in makers:
+        try:
+            out += make()
+        except Exception:
+            pass
     return out
 
 
@@ -180,9 +232,10 @@ def main() -> None:
     if what == "prompt":
         cwd = Path.cwd().resolve()
         root = repo_root(cwd)
-        print("\n\n".join(instructions(root, cwd) + skills(root, cwd) + dev_servers(root, cwd) + mcp_servers()))
+        print("\n\n".join(sections(lambda: instructions(root, cwd), lambda: skills(root, cwd),
+                                     lambda: dev_servers(root, cwd), mcp_servers)))
     elif what == "settings":
-        print(json.dumps(settings()))
+        print(json.dumps(settings(sys.argv[2:])))
     else:
         sys.exit("usage: context.py prompt|settings")
 

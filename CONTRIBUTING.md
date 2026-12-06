@@ -15,7 +15,7 @@ in the pull request: what the model could not otherwise know.
 
 ```bash
 python3 -m unittest discover -s tests
-bash -n bin/claude-freehand install.sh uninstall.sh share/hide-env share/handoff-hook
+bash -n bin/claude-freehand install.sh uninstall.sh share/handoff-hook
 python3 evals/run.py            # when the change can alter what the agent does
 python3 evals/bench.py          # when a change claims to make it faster, cheaper or better
 python3 evals/project.py        # on a real project, against claude: the change holds outside the fixtures

@@ -112,7 +112,7 @@ def meter():
             ("............                                                   [100%]", "term-muted", False),
             ("12 passed in 0.41s", "good", False),
             ("", "term-text", False),
-            ("[meter] turn 7 · context 41.2K of 1M · session in 380.0K (92% cached) out 9.1K · 2m 14s",
+            ("[meter] turn 7 · context 41.2K of 1M · session in 380.0K (92% cached) out 9.1K · $0.50 · 2m 14s",
              "accent", True)]
     y = 70
     for t, color, hi in rows:
@@ -191,7 +191,7 @@ def turn():
          box(366, 40, 170, 70, [("the model", "b", 15)], kind="key"),
          box(720, 40, 130, 70, [("its reply", "b", 14)], r=35),
          box(886, 40, 150, 70, [("undo point", "b", 14), ("files saved", "muted", 12)])]
-    chain = [(260, "your Bash rules", "permits.py"), (430, "secrets hidden", "hide-env"),
+    chain = [(260, "your Bash rules", "permits.py"), (430, "secrets hidden", "shell.py"),
              (600, "the command", "bash, in your folder"), (770, "+ the meter line", "meter.py")]
     for i, (x, t, sub) in enumerate(chain):
         b.append(box(x, 190, 140, 70, [(t, "b", 13), (sub, "mono muted" if i != 2 else "muted", 11)],
@@ -210,7 +210,7 @@ def turn():
     b.append(label(525, 300, "A deny rule stops the command before it runs. A hook that fails never stops the session.",
                    "muted", 13))
     svg("turn", 1050, 320, "".join(b), "One turn: an undo point, then the model runs commands through your Bash rules "
-        "and hide-env, each result coming back with the meter line, until it replies; then another undo point")
+        "and without your keys, each result coming back with the meter line, until it replies; then another undo point")
 
 
 # ------------------------------------------------------------------------------------------------------ mcp

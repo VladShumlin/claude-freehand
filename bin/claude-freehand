@@ -50,22 +50,37 @@ if [ -n "$model" ] && weak "$model"; then
   exit 2
 fi
 
+# Claude Code reads only the last --settings it is given, so yours join the launcher's in one file. --max-budget-usd is
+# the whole run's: each session after a handoff gets what is left of it.
+given=(); args=(); want=""; cap=""
+for a in "$@"; do
+  case "$want" in settings) given+=("$a"); want=""; continue ;; budget) cap="$a"; want=""; continue ;; esac
+  case "$a" in
+    --settings) want=settings ;;
+    --settings=*) given+=("${a#--settings=}") ;;
+    --max-budget-usd) want=budget ;;
+    --max-budget-usd=*) cap="${a#--max-budget-usd=}" ;;
+    *) args+=("$a") ;;
+  esac
+done
+set -- ${args[@]+"${args[@]}"}
+
 run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
 tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
-# The run's own folder (handoff, meter markers), and a read-only copy of share/ apart from it, so the hooks keep the
-# code they started with while the checkout changes and are not in a folder the model is told to write to.
+# The run's own folder (handoff, meter markers), and a read-only copy of share/ apart from it with the settings, so the
+# hooks keep the code they started with while the checkout changes and are not in a folder the model is told to write
+# to. Both stay 30 days, for reviewing the run.
+find "$tmp" -maxdepth 1 \( -name 'claude-freehand.*' -o -name 'claude-freehand-share.*' \) -mtime +30 \
+  -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
 run_dir="$(mktemp -d "$tmp/claude-freehand.XXXXXX")"
 share="$(mktemp -d "$tmp/claude-freehand-share.XXXXXX")"
 cp -R "$root/share/." "$share"
+python3 "$share/context.py" settings ${given[@]+"${given[@]}"} > "$share/settings.json"
 chmod -R a-w "$share"
 log=""; finished=""
 launcher=claude-freehand; command -v claude-freehand > /dev/null || launcher="$root/bin/claude-freehand"
-end() {      # summary.json, then the two folders go; after a signal they stay, for a claude that may still be running
-  [ -z "$log" ] || [ "$resumed" = 1 ] || python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 \
-    || true
-  [ -z "$finished" ] || { chmod -R u+w "$share"; rm -rf "$share" "$run_dir"; } 2> /dev/null || true
-}
-trap end EXIT
+# summary.json when the launcher ends, also when it is stopped by a signal
+trap '[ -z "$log" ] || python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true' EXIT
 export CLAUDE_FREEHAND_BIN="$root/bin/claude-freehand"
 
 prompt="$(cat "$share/prompt.md")"
@@ -76,16 +91,36 @@ extra="$(python3 "$share/context.py" prompt 2>/dev/null || true)"
 [ -n "$extra" ] && prompt+=$'\n\n'"$extra"
 prompt+=$'\n\n'"\`$launcher -p \"<brief>\"\` starts a session like this one that works until its task is done and "
 prompt+="prints its last reply. Several can run at once, each in its own git worktree when they change files."
-# The prompt names variables, not the session id, so the next session in this folder reads it from the prompt cache.
-if [ "$resumed" = 0 ]; then
-  export CLAUDE_FREEHAND_SESSION="$run_id" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
-    CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
-  prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
-  prompt+="one JSON object per line. "
-  prompt+="To go on with a smaller context, write the message you want to start from to "
-  prompt+="\$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this same "
-  prompt+="prompt, whose conversation is that message alone. The old session's file stays where it is."
+# A resumed session is the one -c, --resume or --session-id names, found before claude starts.
+session="$run_id"
+if [ "$resumed" = 1 ]; then
+  session="$(python3 - "$PWD" "$@" <<'PY'
+import glob, os, re, sys
+cwd, args = sys.argv[1], sys.argv[2:]
+for i, a in enumerate(args):
+    for flag in ("--resume", "-r", "--session-id"):
+        if a.startswith(flag + "="):
+            sys.exit(print(a.split("=", 1)[1]))
+        if a == flag and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            sys.exit(print(args[i + 1]))
+if "-c" in args or "--continue" in args:
+    projects = os.path.expanduser("~/.claude/projects/")
+    found = [f for d in {cwd, os.path.realpath(cwd)}
+             for f in glob.glob(projects + re.sub(r"[^A-Za-z0-9]", "-", d) + "/*.jsonl")]
+    if found:
+        print(os.path.basename(max(found, key=os.path.getmtime))[:-6])
+PY
+)"
 fi
+# The prompt names variables, not the session id, so it is the same for every session in this folder, a resumed one
+# included, and is read from the prompt cache.
+export CLAUDE_FREEHAND_SESSION="$session" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
+  CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
+prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
+prompt+="one JSON object per line. "
+prompt+="To go on with a smaller context, write the message you want to start from to "
+prompt+="\$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this same "
+prompt+="prompt, whose conversation is that message alone. The old session's file stays where it is."
 if [ "${CLAUDE_FREEHAND_LOG:-1}" != 0 ]; then
   runs="${XDG_STATE_HOME:-$HOME/.local/state}/claude-freehand/runs"
   mkdir -p "$runs"
@@ -125,42 +160,37 @@ fi
 [ "$effort" = 0 ] && defaults+=(--effort high)
 [ "$mode" = 0 ] && defaults+=(--permission-mode auto)
 
-settings="$(python3 "$share/context.py" settings)"
-
 export DISABLE_AUTO_COMPACT=1 CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_BUNDLED_SKILLS=1 \
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 # The model sets how long a command may run, up to 24 hours (Freehand's ceiling); Claude Code waits that long for it.
 export TMPDIR="${TMPDIR:-/tmp}" MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT-90000000}"
 if [ -n "$log" ]; then
   printf '%s\n' "$prompt" > "$log/prompt.txt"
-  printf '%s\n' "$settings" > "$log/settings.json"
-  python3 - "$log/launch.json" "$PWD" "$run_id" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
+  # the settings without the values of their env, which may hold keys
+  python3 -c 'import json,sys;s=json.load(open(sys.argv[1]));s.get("env") and s.update(env={k:"…" for k in s["env"]})
+print(json.dumps(s,indent=1))' "$share/settings.json" > "$log/settings.json"
+  python3 - "$log/launch.json" "$PWD" "$session" "$run_dir" "$share" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
 import json, os, sys, time
-path, cwd, run_id, rest = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
+path, cwd, session, run_dir, share = sys.argv[1:6]
+rest = sys.argv[6:]
 cut = rest.index("--")
 env = {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_CODE_DISABLE_", "DISABLE_AUTO_COMPACT",
                                                             "CLAUDE_FREEHAND_"))}
-json.dump({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": run_id, "defaults": rest[:cut],
-           "args": rest[cut + 1:], "env": env}, open(path, "w"), indent=1)
+json.dump({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": session, "run_dir": run_dir,
+           "share": share, "defaults": rest[:cut], "args": rest[cut + 1:], "env": env}, open(path, "w"), indent=1)
 PY
 fi
 # One tool, share/shell.py's bash, in place of Claude Code's own.
 shell="$(python3 -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":"python3",
 "args":sys.argv[1:]}}}))' "$share/shell.py" "$PWD")"
 base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-config --setting-sources project,local
-  --settings "$settings")
-status=0
-if [ "$resumed" = 1 ]; then
-  claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} "$@" || status=$?
-  finished="$status"
-  exit "$status"
-fi
+  --settings "$share/settings.json")
 
 # A handoff starts a fresh session with the defaults and these of your flags; the rest, the task among them, belong to
 # the first session only.
 flag=" -p --print --verbose --dangerously-skip-permissions "
-one=" --model --effort --permission-mode --permission-prompts --output-format --max-budget-usd "
-one+=" --settings --setting-sources --append-system-prompt "
+one=" --model --effort --permission-mode --permission-prompts --output-format --setting-sources "
+one+=" --append-system-prompt "
 many=" --add-dir --allowedTools --allowed-tools --disallowedTools --disallowed-tools "
 kept=(); want=""
 for a in "$@"; do
@@ -175,19 +205,30 @@ for a in "$@"; do
   case "$many" in *" $a "*) want=many ;; esac
 done
 
-claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} --session-id "$run_id" "$@" || status=$?
+status=0; budget=(); ids=("$session")
+[ -z "$cap" ] || budget=(--max-budget-usd "$cap")
+own=(--session-id "$run_id"); [ "$resumed" = 0 ] || own=()
+claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${own[@]+"${own[@]}"} ${budget[@]+"${budget[@]}"} "$@" \
+  || status=$?
 while [ -f "$run_dir/handoff" ]; do
   next="$(cat "$run_dir/handoff")"
   rm -f "$run_dir/handoff"
   [ -n "$next" ] || break
+  if [ -n "$cap" ]; then
+    left="$(python3 -c 'import sys;print(max(0,round(float(sys.argv[1])-float(sys.argv[2]),4)))' "$cap" \
+      "$(python3 "$share/summary.py" spent "${ids[@]}")")"
+    if [ "$left" = 0 ]; then echo "claude-freehand: the \$$cap budget is spent; no new session." >&2; break; fi
+    budget=(--max-budget-usd "$left")
+  fi
   from="$CLAUDE_FREEHAND_SESSION"
   CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+  ids+=("$CLAUDE_FREEHAND_SESSION")
   [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3]}))' \
     "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
   status=0
-  claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} --session-id "$CLAUDE_FREEHAND_SESSION" \
-    -- "$next" \
+  claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
+    --session-id "$CLAUDE_FREEHAND_SESSION" -- "$next" \
     || status=$?
 done
 finished="$status"

@@ -25,7 +25,7 @@ claude-freehand
 |---|---|
 | ✅ The project's `CLAUDE.md` or `AGENTS.md`, and your `~/.claude/CLAUDE.md` | in the prompt, as Claude Code loads them |
 | ✅ The project's `.claude/settings.json` and `.claude/settings.local.json` | apply as usual |
-| ✅ Your permission rules, hooks and `env` from `~/.claude/settings.json` | apply, and your `Bash(...)` rules cover `bash` |
+| ✅ Your permission rules, hooks and `env` from `~/.claude/settings.json` | apply, and your `Bash(...)` ask and allow rules cover `bash` |
 | ✅ Skills: the project's (`.claude/skills/`, `.agents/skills/`) and yours (`~/.claude/skills/`) | one line each: name, description, path. The model reads a skill when a task matches, so keep each `description` specific |
 | ✅ MCP servers you set up for Claude Code, and claude.ai connectors | by name; [reached as commands](#wikis-mail-and-trackers) |
 | ✅ Dev servers in `.claude/launch.json`, which the desktop app starts with a preview tool | started from `bash` by their command |

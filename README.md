@@ -80,7 +80,8 @@ commands, a hook adds one line. In an interactive session it also says when you 
 
 When the context grows, the model writes the message it wants to continue from and ends its turn. The launcher starts
 a new session with the same prompt, so it begins from the cache, holding only that message. It keeps `-p`, the model,
-effort, permission and budget flags, `--settings`, `--add-dir` and tool rules; other flags stay with the first session.
+effort and permission flags, `--settings`, `--add-dir` and tool rules; other flags stay with the first session.
+`--max-budget-usd` is the whole run's: each new session gets what is left, and none starts once it is spent.
 
 <p align="center"><img src="docs/figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
 
@@ -217,7 +218,8 @@ The report goes to `~/.local/state/claude-freehand/evals/`. [Details](docs/how-i
 
 ## Safety
 
-It runs in Claude Code's auto mode: routine commands run, a classifier stops destructive ones. Nothing is sandboxed.
+It runs in Claude Code's auto mode: routine commands run, a classifier stops destructive ones. Your `Bash(...)` ask and
+allow rules apply to `bash`; deny rules do not, since matching a command's text cannot stop it. Nothing is sandboxed.
 Variables named `*KEY*`, `*SECRET*`, `*TOKEN*` (except Claude Code's sign-in) are removed from the model's commands,
 so they do not end up in output by accident (`CLAUDE_FREEHAND_HIDE_ENV` sets the patterns; empty turns it off). That
 is not a security boundary: `.env` files and `gh auth token` stay within reach. Use `--permission-mode manual` to be

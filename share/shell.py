@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """claude-freehand's one tool, `bash`, served to Claude Code over MCP (standard input and output) in place of its own
 tools. The model gives a command and the seconds it may take (1 to 86400, 120 when left out); it runs with bash in the
-folder the session started in, through share/hide-env, with empty standard input, and the result is its output with
-standard error, then its exit code. `view` attaches image files to the result. With the run log on, each command
-also gets a line in commands.log: its seconds, exit code and output size.
+folder the session started in, with empty standard input and without the variables CLAUDE_FREEHAND_HIDE_ENV names
+(kept apart for `claude-freehand mcp`), and the result is its output with standard error, then its exit code. `view`
+attaches image files to the result. With the run log on, each command also gets a line in commands.log: its seconds,
+exit code and output size.
 
   shell.py <folder>
 """
+import atexit
 import base64
+import fnmatch
 import json
 import mimetypes
 import os
@@ -19,7 +22,6 @@ import threading
 import time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
 DEFAULT_S, MAX_S = 120, 86400
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -41,6 +43,35 @@ TOOL = {
 }
 
 write_lock = threading.Lock()
+# A claude started from bash signs in with these, so they stay.
+SIGN_IN = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+
+def command_env() -> dict:
+    """The environment commands run with: the variables whose names match CLAUDE_FREEHAND_HIDE_ENV (globs separated
+    by ":", any case) left out, so a key does not end up in a command's output by accident. Not a security boundary:
+    their values are in a private file named by CLAUDE_FREEHAND_HIDDEN, for `claude-freehand mcp` to start servers
+    with, and files such as .env stay readable. CLAUDE_FREEHAND_PROGRESS is this session's: a claude-freehand started
+    from a command sets its own."""
+    patterns = [p.lower() for p in os.environ.get("CLAUDE_FREEHAND_HIDE_ENV", "").split(":") if p]
+    hidden = {k: v for k, v in os.environ.items()
+              if k not in SIGN_IN and any(fnmatch.fnmatchcase(k.lower(), p) for p in patterns)}
+    env = {k: v for k, v in os.environ.items() if k not in hidden and k != "CLAUDE_FREEHAND_PROGRESS"}
+    env["CLAUDE_CODE_SHELL"] = "bash"
+    if hidden:
+        folder = tempfile.mkdtemp(prefix="claude-freehand-hidden.")
+        path = os.path.join(folder, "env.json")
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+            json.dump(hidden, f)
+        atexit.register(lambda: (os.remove(path), os.rmdir(folder)))
+        env["CLAUDE_FREEHAND_HIDDEN"] = path
+    return env
+
+
+def argv(command: str, env: dict) -> list:
+    """bash -c command, or your CLAUDE_CODE_SHELL_PREFIX given the command."""
+    prefix = env.get("CLAUDE_CODE_SHELL_PREFIX")
+    return [prefix, command] if prefix else [env["CLAUDE_CODE_SHELL"], "-c", command]
 
 
 def send(message: dict) -> None:
@@ -49,11 +80,9 @@ def send(message: dict) -> None:
         sys.stdout.flush()
 
 
-def run(folder: str, command: str, timeout_s: int) -> tuple:
-    # CLAUDE_FREEHAND_PROGRESS is this session's: a claude-freehand started from a command sets its own
-    env = {**{k: v for k, v in os.environ.items() if k != "CLAUDE_FREEHAND_PROGRESS"}, "CLAUDE_CODE_SHELL": "bash"}
+def run(folder: str, command: str, timeout_s: int, env: dict) -> tuple:
     with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen([str(HERE / "hide-env"), command], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv(command, env), cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = str(proc.wait(timeout=timeout_s))
@@ -104,7 +133,7 @@ def images(folder: str, paths: list) -> tuple:
     return blocks, notes
 
 
-def call(folder: str, request: dict) -> None:
+def call(folder: str, request: dict, env: dict) -> None:
     args = (request.get("params") or {}).get("arguments") or {}
     try:
         timeout_s = min(max(int(args.get("timeout_s") or DEFAULT_S), 1), MAX_S)
@@ -112,7 +141,7 @@ def call(folder: str, request: dict) -> None:
         timeout_s = DEFAULT_S
     command, started = str(args.get("command") or ""), time.monotonic()
     try:
-        text, code = run(folder, command, timeout_s)
+        text, code = run(folder, command, timeout_s, env)
         log({"seconds": round(time.monotonic() - started, 1), "exit": None if code is None else int(code),
              "out_chars": len(text), "timeout_s": timeout_s, "command": command[:500]})
         blocks, notes = images(folder, args.get("view") or [])
@@ -124,6 +153,8 @@ def call(folder: str, request: dict) -> None:
 
 def main() -> None:
     folder = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # so the file of hidden values goes too
+    env = command_env()
     for line in sys.stdin:
         try:
             request = json.loads(line)
@@ -140,7 +171,7 @@ def main() -> None:
         elif method == "tools/list":
             send({"jsonrpc": "2.0", "id": rid, "result": {"tools": [TOOL]}})
         elif method == "tools/call" and (request.get("params") or {}).get("name") == TOOL["name"]:
-            threading.Thread(target=call, args=(folder, request)).start()   # finished before exit
+            threading.Thread(target=call, args=(folder, request, env)).start()   # finished before exit
         elif method == "ping":
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         else:

@@ -1,4 +1,7 @@
 import json
+import os
+import shlex
+import shutil
 import subprocess
 
 from support import ROOT, Sandbox
@@ -19,8 +22,10 @@ class Context(Sandbox):
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout
 
-    def settings(self):
-        out = subprocess.run(["python3", str(CONTEXT), "settings"], env=self.env, capture_output=True, text=True)
+    def settings(self, *given):
+        out = subprocess.run(["python3", str(CONTEXT), "settings", *given], cwd=self.tmp, env=self.env,
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 
     def test_nothing_when_there_is_nothing(self):
@@ -93,3 +98,42 @@ class Context(Sandbox):
         self.assertEqual(sorted(s["hooks"]), ["PostToolUse", "PreToolUse", "Stop", "UserPromptSubmit"])
         self.assertIn("meter.py", s["hooks"]["PostToolUse"][0]["hooks"][0]["command"])
         self.assertIn("handoff-hook", s["hooks"]["Stop"][0]["hooks"][0]["command"])
+
+    def test_given_settings_merged_over_yours(self):
+        self.user_settings({"permissions": {"allow": ["Bash(pwd)"]}, "env": {"A": "1", "B": "1"}})
+        (self.tmp / "s.json").write_text(json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "env": {"B": "2"}}))
+        s = self.settings("s.json", '{"env": {"C": "3"}, "hooks": {"Stop": [{"hooks": []}]}}')
+        self.assertEqual(s["permissions"]["allow"], ["Bash(pwd)", "Bash(ls)"])     # lists joined
+        self.assertEqual(s["env"], {"A": "1", "B": "2", "C": "3"})                 # later values win
+        self.assertEqual(len(s["hooks"]["Stop"]), 3)                              # yours, then handoff and undo
+
+    def test_user_settings_off(self):
+        self.user_settings({"env": {"A": "1"}})
+        (self.home / ".claude" / "CLAUDE.md").write_text("my rules")
+        self.env["CLAUDE_FREEHAND_USER_SETTINGS"] = "0"
+        self.assertNotIn("env", self.settings())
+        self.assertNotIn("my rules", self.prompt())
+
+    def test_regular_expression_matchers_see_bash(self):
+        entries = [{"matcher": m, "hooks": []} for m in (".*", "Ba.h", "Edit", "(")]
+        self.user_settings({"hooks": {"PreToolUse": entries}})
+        matchers = [e["matcher"] for e in self.settings()["hooks"]["PreToolUse"][:4]]
+        self.assertEqual(matchers, [".*|mcp__freehand__bash", "Ba.h|mcp__freehand__bash", "Edit", "("])
+
+    def test_hook_commands_quoted(self):
+        odd = self.tmp / "it's here"
+        shutil.copytree(ROOT / "share", odd)
+        out = subprocess.run(["python3", str(odd / "context.py"), "settings"], env=self.env, capture_output=True,
+                             text=True, check=True)
+        command = json.loads(out.stdout)["hooks"]["PostToolUse"][-1]["hooks"][0]["command"]
+        self.assertEqual(shlex.split(command), ["python3", str((odd / "meter.py").resolve())])
+
+    def test_a_failing_section_leaves_the_others(self):
+        (self.repo / "AGENTS.md").write_text("root rules")
+        skills = self.repo / ".claude" / "skills"
+        skills.mkdir(parents=True)
+        os.chmod(skills, 0)
+        try:
+            self.assertIn("root rules", self.prompt())
+        finally:
+            os.chmod(skills, 0o700)

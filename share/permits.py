@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Your Bash(...) permission rules for claude-freehand's bash tool (share/shell.py), as a PreToolUse hook: Claude Code
-applies them to its own Bash tool only. Rules come from ~/.claude/settings.json and the folder's .claude/settings.json
-and .claude/settings.local.json. A command is split at ;, &, &&, ||, | and new lines: deny if any part matches a deny
-rule, ask if any matches an ask rule, allow only if every part matches an allow rule and none runs a command inside
-another ($(…), backquotes, <(…) or >(…)); otherwise Claude Code decides, as for any tool (auto mode's check, or asking
-you). Rule forms, as in Claude Code: Bash (every command), Bash(git push:*) (that command and its arguments),
-Bash(npm run *) (* matches anything), Bash(make test) (exactly that). Like Claude Code's matching, this is not a
-sandbox."""
+"""Your Bash(...) ask and allow rules for claude-freehand's bash tool (share/shell.py), as a PreToolUse hook: Claude
+Code applies them to its own Bash tool only. Rules come from ~/.claude/settings.json and the folder's
+.claude/settings.json and .claude/settings.local.json. A command is split at ;, &, &&, ||, | and new lines: ask if any
+part matches an ask rule, allow only if every part matches an allow rule and none runs a command inside another ($(…),
+backquotes, <(…) or >(…)); otherwise Claude Code decides, as for any tool (auto mode's check, or asking you). Deny
+rules are not applied to bash: matching text cannot hold a command back, since bash can say the same command many
+ways. Rule forms, as in Claude Code: Bash (every command), Bash(git push:*) (that command and its arguments),
+Bash(npm run *) (* matches anything), Bash(make test) (exactly that)."""
 import fnmatch
 import json
 import re
 import sys
 from pathlib import Path
 
-ORDER = ("deny", "ask", "allow")
+ORDER = ("ask", "allow")
 
 
 def rules(cwd: Path) -> dict:
@@ -52,10 +52,9 @@ def decide(command: str, found: dict):
     split = parts(command)
     inner = [p for a, b, c in re.findall(r"\$\(([^()]*)\)|`([^`]*)`|[<>]\(([^()]*)\)", command)
              for p in parts(a or b or c)]
-    for kind in ("deny", "ask"):
-        for rule, pattern in found[kind]:
-            if any(matches(pattern, p) for p in split + inner):
-                return kind, rule
+    for rule, pattern in found["ask"]:
+        if any(matches(pattern, p) for p in split + inner):
+            return "ask", rule
     nested = any(s in command for s in ("$(", "`", "<(", ">("))
     if split and not nested and all(any(matches(pat, p) for _, pat in found["allow"]) for p in split):
         return "allow", "your allow rules"
