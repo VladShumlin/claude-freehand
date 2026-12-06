@@ -1,8 +1,14 @@
 import json
 import os
+import shutil
 import stat
 import subprocess
+import sys
+import tempfile
+import time
+import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import ROOT, Sandbox
 
@@ -51,13 +57,16 @@ class Servers(Sandbox):
         return subprocess.run([str(self.bin / "claude-freehand"), "mcp", *args], cwd=self.project, env=self.env,
                               capture_output=True, text=True, timeout=60)
 
+    def no_connectors(self):
+        cache = self.home / ".cache" / "claude-freehand"         # the claude.ai connectors were listed: none
+        cache.mkdir(parents=True)
+        (cache / "connectors.json").write_text('{"servers": []}')
+
 
 class Mcp(Servers):
     def setUp(self):
         super().setUp()
-        cache = self.home / ".cache" / "claude-freehand"         # the claude.ai connectors were listed: none
-        cache.mkdir(parents=True)
-        (cache / "connectors.json").write_text('{"servers": []}')
+        self.no_connectors()
 
     def test_tools_and_calls_on_a_server_that_keeps_running(self):
         self.state({"mcpServers": {"counter": {"type": "stdio", "command": str(self.server), "args": []}}})
@@ -205,3 +214,134 @@ class Socket(Sandbox):
         self.assertEqual(stat.S_IMODE(mine.stat().st_mode), 0o700)
         mine.chmod(0o777)                                     # one others can write to is refused
         self.assertTrue(self.where().startswith("refused"))
+
+
+# A server that says where it runs, which process it is and what a variable holds; it can also be slow or stop.
+PROBE = r'''#!/usr/bin/env python3
+import json, os, sys, time
+count = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    result = {}
+    if msg["method"] == "initialize":
+        result = {"protocolVersion": msg["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "probe", "version": "1"}}
+    elif msg["method"] == "tools/list":
+        result = {"tools": [{"name": n} for n in ("where", "count", "slow", "stop", "var")]}
+    elif msg["method"] == "tools/call":
+        name, args = msg["params"]["name"], msg["params"]["arguments"]
+        if name == "stop":
+            sys.exit(3)
+        if name == "slow":
+            time.sleep(args["s"])
+        count += 1
+        text = {"where": os.getcwd(), "count": f"{os.getpid()} {count}", "slow": "done",
+                "var": os.environ.get(args.get("name", ""), "-")}[name]
+        result = {"content": [{"type": "text", "text": text}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+'''
+
+
+class Daemon(Servers):
+    """The process that keeps a stdio server running: one per folder, one at a time, and what it does when the server
+    stops or cannot start."""
+
+    def setUp(self):
+        super().setUp()
+        self.no_connectors()
+        self.probe = self.write_exe("probe-server", PROBE)
+        self.state({"mcpServers": {"probe": {"command": str(self.probe)}}})
+
+    def tearDown(self):
+        subprocess.run(["pkill", "-f", str(self.probe)], capture_output=True)
+        super().tearDown()
+
+    def run_in(self, folder, *args, env=None):
+        self.link("claude-freehand")
+        return subprocess.run([str(self.bin / "claude-freehand"), "mcp", *args], cwd=folder,
+                              env={**self.env, **(env or {})}, capture_output=True, text=True, timeout=60)
+
+    def daemons(self, folder):
+        found = subprocess.run(["pgrep", "-f", f"_daemon probe --folder {Path(folder).resolve()}"],
+                               capture_output=True, text=True).stdout.split()
+        return len(found)
+
+    def test_one_server_per_folder_started_there(self):
+        a, b = self.project / "a", self.project / "b"
+        a.mkdir()
+        b.mkdir()
+        self.assertEqual(self.run_in(a, "call", "probe", "where").stdout.strip(), str(a.resolve()))
+        self.assertEqual(self.run_in(b, "call", "probe", "where").stdout.strip(), str(b.resolve()))
+        self.assertEqual((self.daemons(a), self.daemons(b)), (1, 1))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        self.state({"mcpServers": {"probe": {"command": str(self.probe), "cwd": str(elsewhere)}}})
+        self.assertEqual(self.run_in(a, "call", "probe", "where").stdout.strip(), str(elsewhere.resolve()))
+
+    def test_calls_at_once_share_one_server(self):
+        first = self.run_in(self.project, "call", "probe", "count").stdout.split()[0]
+        slow = subprocess.Popen([str(self.bin / "claude-freehand"), "mcp", "call", "probe", "slow", '{"s": 3}'],
+                                cwd=self.project, env=self.env, stdout=subprocess.PIPE, text=True)
+        time.sleep(1)
+        self.assertEqual(self.run_in(self.project, "call", "probe", "count").stdout.split(), [first, "3"])
+        self.assertEqual(slow.communicate(timeout=30)[0].strip(), "done")
+        self.assertEqual(self.daemons(self.project), 1)
+
+    def test_a_slow_call_cut_off_does_not_start_a_second_server(self):
+        first = self.run_in(self.project, "call", "probe", "count").stdout.split()[0]
+        slow = subprocess.Popen([str(self.bin / "claude-freehand"), "mcp", "call", "probe", "slow", '{"s": 3}'],
+                                cwd=self.project, env=self.env, stdout=subprocess.DEVNULL)
+        time.sleep(1)
+        slow.kill()                                           # as the model's command timeout does
+        slow.wait()
+        self.assertEqual(self.run_in(self.project, "call", "probe", "count").stdout.split()[0], first)
+        self.assertEqual(self.daemons(self.project), 1)
+
+    def test_a_server_that_stopped_is_started_again(self):
+        first = self.run_in(self.project, "call", "probe", "count").stdout.split()
+        stopped = self.run_in(self.project, "call", "probe", "stop")
+        self.assertEqual(stopped.returncode, 1)
+        self.assertIn("stopped", stopped.stderr)
+        again = self.run_in(self.project, "call", "probe", "count").stdout.split()
+        self.assertNotEqual(again[0], first[0])
+        self.assertEqual(again[1], "1")
+
+    def test_a_server_that_cannot_start_says_why_at_once(self):
+        self.state({"mcpServers": {"probe": {"command": str(self.tmp / "no-such-server")}}})
+        began = time.time()
+        proc = self.run_in(self.project, "tools", "probe")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("could not start", proc.stderr)
+        self.assertIn("No such file", proc.stderr)
+        self.assertLess(time.time() - began, 10)
+
+    def test_a_server_env_takes_variables_with_defaults(self):
+        self.state({"mcpServers": {"probe": {"command": str(self.probe),
+                                             "env": {"GIVEN": "${FH_TEST_VALUE}", "OTHER": "${FH_UNSET:-dflt}"}}}})
+        env = {"FH_TEST_VALUE": "v-1"}
+        self.assertEqual(self.run_in(self.project, "call", "probe", "var", '{"name": "GIVEN"}', env=env).stdout,
+                         "v-1\n")
+        self.assertEqual(self.run_in(self.project, "call", "probe", "var", '{"name": "OTHER"}', env=env).stdout,
+                         "dflt\n")
+
+
+class Variables(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "share"))
+        import mcp
+        self.mcp = mcp
+
+    def test_expand(self):
+        env = {"A": "a", "EMPTY": ""}
+        self.assertEqual(self.mcp.expand("${A}/${A:-x}/${B:-d}/${EMPTY:-e}/${B}/$A", env), "a/a/d/e//$A")
+
+    def test_url_and_headers_expanded_and_not_shown_in_errors(self):
+        spec = {"url": "http://127.0.0.1:9/${FH_TEST_PART}", "headers": {"X-Part": "p ${FH_TEST_PART:-none}"}}
+        with mock.patch.dict(os.environ, {"FH_TEST_PART": "q7"}):
+            http = self.mcp.Http(spec, 2.0)
+        self.assertEqual((http.url, http.headers["X-Part"]), ("http://127.0.0.1:9/q7", "p q7"))
+        with self.assertRaises(self.mcp.McpError) as caught:
+            http.send({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+        self.assertNotIn("q7", str(caught.exception))

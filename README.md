@@ -96,8 +96,8 @@ claude-freehand undo --list       # the last turns here, and how many files each
 claude-freehand undo              # put back what the last turn changed; again for the one before
 ```
 
-A file changed after the turn ended is not overwritten: undo then restores nothing. Left out: what the project ignores,
-files over 1 MB, nested repositories, `node_modules` and the like.
+A file changed after the turn ended is not overwritten: undo then restores nothing. Every file is recorded, whatever
+its size. Left out: what the project's repository ignores, nested repositories, `node_modules` and the like.
 
 ## Reaching beyond the shell
 

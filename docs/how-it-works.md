@@ -88,9 +88,13 @@ per message.
 `claude-freehand undo` (or `! claude-freehand undo` inside a session) puts back what the last turn changed.
 
 - Before and after each turn, a hook saves the folder's files to a private git repository under
-  `~/.local/state/claude-freehand/snapshots/`. Your own repository, index and branches are never touched.
-- Undo restores edited and deleted files and removes new ones. It refuses when a file changed after the turn ended.
-- Left out: what `.gitignore` excludes, files over 1 MB, nested repositories, `node_modules/`, `.venv/` and the like.
+  `~/.local/state/claude-freehand/snapshots/`, which keeps its own copy of each file, whatever its size. Your own
+  repository, index and branches are never touched.
+- A turn stopped with Esc ends where the next one begins.
+- Undo restores edited and deleted files and removes new ones and the folders the turn made. It refuses when a file
+  changed after the turn ended, and changes nothing when a file cannot be restored.
+- Left out: what your repository ignores (its `.gitignore` files above the folder too, and `.git/info/exclude`),
+  nested repositories, `node_modules/`, `.venv/` and the like.
 - Off in your home folder and `/`. Two sessions in one folder share it: give each its own worktree.
 
 ## MCP servers and connectors
@@ -105,8 +109,11 @@ claude-freehand mcp tools <server>             # tool names, when it wants them
 claude-freehand mcp call <server> <tool> '{…}' # one call
 ```
 
-- **Your servers** are started by this client. A stdio server keeps running between calls and stops after five idle
-  minutes.
+- **Your servers** are started by this client. A stdio server runs once per folder, in that folder unless its
+  config names a `cwd`, and keeps running between calls, which it takes one at a time. It stops after five idle
+  minutes, or when the server itself stops, and the next call starts it again. A server that cannot start says why.
+- **Variables**: `${VAR}` and `${VAR:-default}` in a server's `env`, `url` and `headers` come from your environment,
+  the variables hidden from commands included.
 - **claude.ai connectors** need your Claude sign-in, so they go through a `claude -p` that is sent control requests
   only (`mcp_status`, `mcp_call`). No turn reaches a model, so no tokens are spent.
 

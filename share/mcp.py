@@ -5,8 +5,11 @@
 The servers are the ones set up for Claude Code (`claude mcp add`): user scope and local scope from ~/.claude.json,
 and a project's .mcp.json servers once approved there. Local wins over project, project over user, as in Claude Code.
 A server with "command" is spoken to over standard input and output, and kept running between calls until it has
-been idle for five minutes (as it would be inside a Claude Code session; a browser server keeps its page); one with
-"url" over HTTP (the streamable HTTP transport). `${NAME}` in env and headers is taken from the environment.
+been idle for five minutes (as it would be inside a Claude Code session; a browser server keeps its page), one per
+folder, started in that folder unless its "cwd" says otherwise; one with "url" over HTTP (the streamable HTTP
+transport). `${NAME}` and `${NAME:-default}` in env, url and headers are taken from your environment, with the
+variables claude-freehand hides from the model's commands put back (CLAUDE_FREEHAND_HIDDEN names the file that holds
+them).
 
 The claude.ai connectors need the sign-in Claude Code holds, so they are reached through Claude Code itself (Relay).
 A server set up with "url" that needs such a sign-in answers 401 here.
@@ -16,6 +19,7 @@ elicitation) are answered "not supported".
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -46,9 +50,44 @@ class McpError(Exception):
     """What went wrong with a server, in words for whoever ran the command."""
 
 
-def expand(value: Any) -> str:
-    """`${NAME}` from the environment; a name that is not set becomes nothing."""
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), str(value))
+HIDDEN = "CLAUDE_FREEHAND_HIDDEN"
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def environment() -> dict[str, str]:
+    """Your environment, with the variables hidden from the model's commands put back from the file HIDDEN names."""
+    env = dict(os.environ)
+    path = env.pop(HIDDEN, "")
+    if path:
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict):
+            env.update({str(k): v for k, v in data.items() if isinstance(v, str)})
+    return env
+
+
+def expand(value: Any, env: dict[str, str] | None = None) -> str:
+    """`${NAME}`, or `${NAME:-default}` when NAME is not set or empty; a name not set, without a default, is nothing."""
+    env = environment() if env is None else env
+    return _VAR.sub(lambda m: env.get(m.group(1)) or m.group(2) or "", str(value))
+
+
+def resolved(spec: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
+    """*spec* with its variables expanded where Claude Code expands them."""
+    out = dict(spec)
+    for key in ("command", "url"):
+        if spec.get(key):
+            out[key] = expand(spec[key], env)
+    out["args"] = [expand(a, env) for a in spec.get("args") or []]
+    for key in ("env", "headers"):
+        out[key] = {str(k): expand(v, env) for k, v in (spec.get(key) or {}).items()}
+    return out
+
+
+def project_folder() -> Path:
+    return Path(os.environ.get("CLAUDE_FREEHAND_PROJECT") or os.getcwd()).resolve()
 
 
 def _json(path: Path) -> dict[str, Any]:
@@ -61,7 +100,7 @@ def _json(path: Path) -> dict[str, Any]:
 
 def servers(project: Path | None = None) -> dict[str, dict[str, Any]]:
     """Claude Code's MCP servers for *project* (the folder claude-freehand was started in)."""
-    project = (project or Path(os.environ.get("CLAUDE_FREEHAND_PROJECT") or os.getcwd())).resolve()
+    project = (project or project_folder()).resolve()
     state = _json(Path.home() / ".claude.json")
     places = [project, *project.parents]
     local = next((state["projects"][str(p)] for p in places if str(p) in (state.get("projects") or {})), {})
@@ -116,12 +155,12 @@ def describe(spec: dict[str, Any]) -> str:
 class Stdio:
     """A server started as a process: one JSON message per line, in and out."""
 
-    def __init__(self, spec: dict[str, Any]) -> None:
+    def __init__(self, spec: dict[str, Any], folder: Path | None = None) -> None:
         env = {**os.environ, **{str(k): expand(v) for k, v in (spec.get("env") or {}).items()}}
         argv = [str(spec["command"]), *map(str, spec.get("args") or [])]
         try:
             self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         env=env, cwd=spec.get("cwd") or None)
+                                         env=env, cwd=spec.get("cwd") or folder or None)
         except OSError as exc:
             raise McpError(f"could not start `{' '.join(argv)}` ({exc.strerror or exc})") from None
         self.inbox: queue.Queue[Any] = queue.Queue()
@@ -143,7 +182,11 @@ class Stdio:
                     self.errors.append(line)
             except ValueError:                       # a server that prints something else on stdout: not a message
                 self.errors.append(line)
+        self.ended = True
         self.inbox.put(None)
+
+    def alive(self) -> bool:
+        return not getattr(self, "ended", False) and self.proc.poll() is None
 
     def _drain(self) -> None:
         assert self.proc.stderr is not None
@@ -188,8 +231,9 @@ class Http:
     """A server at a URL: each message is a POST; its answer is one JSON message, or an event stream of them."""
 
     def __init__(self, spec: dict[str, Any], timeout: float) -> None:
-        self.url, self.timeout = str(spec["url"]), timeout
-        self.headers = {str(k): expand(v) for k, v in (spec.get("headers") or {}).items()}
+        real = resolved(spec, environment())
+        self.url, self.shown, self.timeout = str(real["url"]), str(spec["url"]), timeout
+        self.headers = real["headers"]
         self.session: str | None = None
         self.version: str | None = None
         self.inbox: deque[dict[str, Any]] = deque()
@@ -229,7 +273,7 @@ class Http:
             detail = exc.read().decode("utf-8", "replace")[:500].strip()
             raise McpError(f"the server answered HTTP {exc.code}" + (f": {detail}" if detail else "")) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise McpError(f"could not reach {self.url} ({getattr(exc, 'reason', exc)})") from None
+            raise McpError(f"could not reach {self.shown} ({getattr(exc, 'reason', exc)})") from None
 
     def _take(self, text: str) -> None:
         try:
@@ -243,15 +287,18 @@ class Http:
             raise McpError("the server's answer did not hold the reply that was asked for")
         return self.inbox.popleft()
 
+    def alive(self) -> bool:
+        return True
+
     def close(self) -> None:
         pass
 
 
 # ---- client ------------------------------------------------------------------------------------------------------- #
 class Client:
-    def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
+    def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S, folder: Path | None = None) -> None:
         self.name, self.timeout, self.n = name, timeout, 0
-        self.transport: Any = Http(spec, timeout) if spec.get("url") else Stdio(spec)
+        self.transport: Any = Http(spec, timeout) if spec.get("url") else Stdio(spec, folder)
 
     def __enter__(self) -> "Client":
         try:
@@ -424,13 +471,15 @@ class RelayView:
                                    "arguments": arguments})
 
 
-def _socket_path(name: str, spec: dict[str, Any]) -> Path:
-    """Stable Unix socket path for a persistent stdio server (changes when its command, args or env change). Every
-    connector shares the one relay."""
+def _socket_path(name: str, spec: dict[str, Any], folder: Path | None = None) -> Path:
+    """Stable Unix socket path for a persistent stdio server in *folder* (changes when the folder or the server's
+    command, args or env change). Every connector shares the one relay."""
     if spec.get("relay"):
-        name, spec = "connectors", RELAY_SPEC
+        name, spec, where = "connectors", RELAY_SPEC, None
+    else:
+        where = str((folder or project_folder()).resolve())
     sig = hashlib.sha256(json.dumps({
-        "command": spec.get("command"), "args": spec.get("args") or [],
+        "command": spec.get("command"), "args": spec.get("args") or [], "folder": where,
         "cwd": spec.get("cwd"), "relay": spec.get("relay"),
         "env": {str(k): expand(v) for k, v in sorted((spec.get("env") or {}).items())},
     }, sort_keys=True).encode("utf-8")).hexdigest()[:12]
@@ -470,97 +519,182 @@ def _sock_call(sock_path: Path, payload: dict[str, Any], timeout: float) -> dict
     return data
 
 
-def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S) -> int:
-    """Keep one stdio MCP server alive behind a 0600 Unix domain socket until idle for *idle_s* seconds."""
-    sock_path = _socket_path(name, spec)
-    sock_path.unlink(missing_ok=True)
+def _beside(sock_path: Path, suffix: str) -> Path:
+    """The daemon's lock (held while it lives) and start error, next to its socket."""
+    return sock_path.with_name(sock_path.stem + suffix)
+
+
+def _held(lock_path: Path) -> bool:
+    """Whether a daemon holds *lock_path*: alive, busy or still starting."""
+    try:
+        with open(lock_path, "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _private_write(path: Path, text: str) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def serve_daemon(name: str, spec: dict[str, Any], idle_s: float = DAEMON_IDLE_S, folder: Path | None = None) -> int:
+    """Keep one stdio MCP server alive behind a 0600 Unix domain socket until idle for *idle_s* seconds, or until the
+    server stops. Exits at once when another daemon serves the same socket; a server that cannot start leaves its
+    error in the .err file beside the socket, and the exit status is 1."""
+    folder = (folder or project_folder()).resolve()
+    sock_path = _socket_path(name, spec, folder)
+    lock_file = open(_beside(sock_path, ".lock"), "a")
+    try:
+        fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 0
+    error = _beside(sock_path, ".err")
+    error.unlink(missing_ok=True)
+    try:
+        client: Any = Relay() if spec.get("relay") else Client(name, spec, folder=folder)
+        client.__enter__()
+    except Exception as exc:  # noqa: BLE001
+        _private_write(error, str(exc) or exc.__class__.__name__)
+        return 1
+    sock_path.unlink(missing_ok=True)                    # a dead daemon's: the lock says none is alive
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old_umask = os.umask(0o177)
     try:
         srv.bind(str(sock_path))
         os.chmod(sock_path, 0o600)
+        mine = os.stat(sock_path).st_ino
     finally:
         os.umask(old_umask)
     srv.listen(16)
-    srv.settimeout(1.0)
-    lock = threading.Lock()
-    last_active = time.time()
+    srv.settimeout(0.5)
+    lock, guard, stop = threading.Lock(), threading.Lock(), threading.Event()
+    state = {"active": 0, "last": time.time()}
+
+    def retire() -> None:
+        """No new call reaches this daemon: the next one starts another."""
+        with guard:
+            stop.set()
+            try:
+                if os.stat(sock_path).st_ino == mine:
+                    sock_path.unlink()
+            except OSError:
+                pass
+
+    def handle(conn: socket.socket) -> None:
+        with conn:
+            conn.settimeout(TIMEOUT_S)
+            reply: dict[str, Any]
+            try:
+                buf = b""
+                while not buf.endswith(b"\n"):
+                    chunk = conn.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                req = json.loads(buf.decode("utf-8", "replace") or "{}")
+                op = req.get("op")
+                if op == "ping":
+                    reply = {"ok": True}
+                elif op == "stop":
+                    retire()
+                    reply = {"ok": True}
+                else:
+                    target = client.view(str(req.get("server"))) if isinstance(client, Relay) else client
+                    with lock:
+                        if op == "status" and isinstance(client, Relay):
+                            reply = {"servers": client.refresh()}
+                        elif op == "tools":
+                            reply = {"tools": target.tools()}
+                        elif op == "call":
+                            reply = {"result": target.call(str(req.get("tool") or ""),
+                                                           dict(req.get("arguments") or {}))}
+                        else:
+                            reply = {"error": f"unknown op {op!r}"}
+            except Exception as exc:  # noqa: BLE001
+                reply = {"error": str(exc) or exc.__class__.__name__}
+            finally:
+                if not client.transport.alive():     # the server stopped: the next call starts a fresh one
+                    retire()
+            try:
+                conn.sendall((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
+            except OSError:
+                pass
+            finally:
+                with guard:
+                    state["active"] -= 1
+                    state["last"] = time.time()
+
     try:
-        with (Relay() if spec.get("relay") else Client(name, spec)) as client:
-            while time.time() - last_active < idle_s:
-                try:
-                    conn, _ = srv.accept()
-                except socket.timeout:
-                    continue
-                last_active = time.time()
-                with conn:
-                    conn.settimeout(TIMEOUT_S)
-                    buf = b""
-                    while not buf.endswith(b"\n"):
-                        chunk = conn.recv(65536)
-                        if not chunk:
-                            break
-                        buf += chunk
-                    try:
-                        req = json.loads(buf.decode("utf-8", "replace") or "{}")
-                        op = req.get("op")
-                        target = client.view(str(req.get("server"))) if isinstance(client, Relay) else client
-                        with lock:
-                            if op == "ping":
-                                reply: dict[str, Any] = {"ok": True}
-                            elif op == "status" and isinstance(client, Relay):
-                                reply = {"servers": client.refresh()}
-                            elif op == "tools":
-                                reply = {"tools": target.tools()}
-                            elif op == "call":
-                                reply = {"result": target.call(str(req.get("tool") or ""),
-                                                               dict(req.get("arguments") or {}))}
-                            elif op == "stop":
-                                conn.sendall(b'{"ok":true}\n')
-                                break
-                            else:
-                                reply = {"error": f"unknown op {op!r}"}
-                    except Exception as exc:  # noqa: BLE001
-                        reply = {"error": str(exc) or exc.__class__.__name__}
-                    try:
-                        conn.sendall((json.dumps(reply, ensure_ascii=False) + "\n").encode("utf-8"))
-                    except OSError:
-                        pass
-                last_active = time.time()
+        while not stop.is_set():
+            with guard:
+                if not state["active"] and time.time() - state["last"] >= idle_s:
+                    break
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            with guard:
+                state["active"] += 1
+                state["last"] = time.time()
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
     finally:
         srv.close()
-        sock_path.unlink(missing_ok=True)
+        try:
+            if os.stat(sock_path).st_ino == mine:
+                sock_path.unlink()
+        except OSError:
+            pass
+        client.__exit__(None, None, None)
+        lock_file.close()
     return 0
 
 
 class PersistentClient:
     """Talks to a persistent stdio MCP daemon (starting it on demand); same interface as Client."""
 
-    def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> None:
+    def __init__(self, name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S,
+                 folder: Path | None = None) -> None:
         self.name, self.spec, self.timeout = name, spec, timeout
-        self.sock = _socket_path(name, spec)
+        self.folder = (folder or project_folder()).resolve()
+        self.sock = _socket_path(name, spec, self.folder)
+
+    def _ping(self) -> bool:
+        try:
+            _sock_call(self.sock, {"op": "ping"}, timeout=2.0)
+            return True
+        except (OSError, McpError, ValueError):
+            return False
 
     def _ensure(self) -> None:
-        if self.sock.exists():
-            try:
-                _sock_call(self.sock, {"op": "ping"}, timeout=2.0)
-                return
-            except (OSError, McpError, ValueError):
-                self.sock.unlink(missing_ok=True)
+        """Reach the daemon, starting one only when none holds the lock: a busy or starting one is waited for."""
+        lock, error = _beside(self.sock, ".lock"), _beside(self.sock, ".err")
         name = RELAY_NAME if self.spec.get("relay") else self.name
-        subprocess.Popen([sys.executable, os.path.abspath(__file__), "_daemon", name],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
         deadline = time.time() + min(45.0 if self.spec.get("relay") else 15.0, self.timeout)
-        while time.time() < deadline:
-            if self.sock.exists():
-                try:
-                    _sock_call(self.sock, {"op": "ping"}, timeout=2.0)
-                    return
-                except (OSError, McpError, ValueError):
-                    pass
+        started = None
+        while True:
+            if self._ping():
+                return
+            if started is not None and started.poll() is not None:
+                if started.returncode:
+                    try:
+                        said = error.read_text(encoding="utf-8").strip()
+                    except OSError:
+                        said = ""
+                    raise McpError(said or f"the persistent server stopped (exit status {started.returncode})")
+                started = None                                    # another daemon had the lock: wait for it
+            if started is None and not _held(lock):
+                started = subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__), "_daemon", name, "--folder", str(self.folder)],
+                    cwd=self.folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    start_new_session=True)
+            if time.time() > deadline:
+                raise McpError("the persistent server did not start in time")
             time.sleep(0.05)
-        raise McpError("the persistent server did not start in time")
 
     def __enter__(self) -> "PersistentClient":
         self._ensure()
@@ -580,11 +714,11 @@ class PersistentClient:
         return list(_sock_call(self.sock, {"op": "status"}, self.timeout).get("servers") or [])
 
 
-def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S) -> Any:
+def open_client(name: str, spec: dict[str, Any], timeout: float = TIMEOUT_S, folder: Path | None = None) -> Any:
     """A server started by a command (and the relay) keeps running between calls; one at a URL is called afresh."""
     if not spec.get("url"):
-        return PersistentClient(name, spec, timeout=timeout)
-    return Client(name, spec, timeout=timeout)
+        return PersistentClient(name, spec, timeout=timeout, folder=folder)
+    return Client(name, spec, timeout=timeout, folder=folder)
 
 
 def result_text(result: dict[str, Any]) -> str:
@@ -641,8 +775,10 @@ def main(argv: list[str]) -> int:
         p.add_argument("--timeout", type=float, default=TIMEOUT_S)
     d = sub.add_parser("_daemon", help=argparse.SUPPRESS)
     d.add_argument("server")
+    d.add_argument("--folder")
     args = ap.parse_args(argv)
-    known = servers()
+    folder = Path(getattr(args, "folder", None) or project_folder()).resolve()
+    known = servers(folder)
     action = args.action or "list"
     if action == "_daemon" and args.server == RELAY_NAME:
         return serve_daemon(RELAY_NAME, RELAY_SPEC)
@@ -654,7 +790,7 @@ def main(argv: list[str]) -> int:
                 relay.status()
         except (McpError, OSError, ValueError) as exc:
             print(f"(the claude.ai connectors could not be listed: {exc})", file=sys.stderr)
-        known = servers()
+        known = servers(folder)
     if action == "list":
         for name, spec in known.items():
             print(f"{name}  {describe(spec)}")
@@ -668,7 +804,7 @@ def main(argv: list[str]) -> int:
               "; none is set up (`claude mcp add`)."), file=sys.stderr)
         return 2
     if action == "_daemon":
-        return serve_daemon(args.server, spec)
+        return serve_daemon(args.server, spec, folder=folder)
     if spec.get("url") and str(spec.get("type", "")).lower() == "sse":
         print(f"{args.server} uses the SSE transport, which this client does not speak.", file=sys.stderr)
         return 1
@@ -683,7 +819,7 @@ def main(argv: list[str]) -> int:
             if not isinstance(arguments, dict):
                 print("The arguments must be a JSON object, e.g. '{\"path\": \"README.md\"}'.", file=sys.stderr)
                 return 2
-        with open_client(args.server, spec, timeout=args.timeout) as client:
+        with open_client(args.server, spec, timeout=args.timeout, folder=folder) as client:
             if action == "call":
                 result = client.call(args.tool, arguments)
                 print(result_text(result))

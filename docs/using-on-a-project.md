@@ -70,8 +70,9 @@ claude mcp add --scope user chrome-devtools -- npx -y chrome-devtools-mcp@latest
 claude-freehand mcp tools chrome-devtools   # check that it answers
 ```
 
-A stdio server keeps running between calls, so a browser server keeps its page. A URL server that signs in through
-Claude Code (OAuth) answers 401 here.
+A stdio server keeps running between calls, so a browser server keeps its page. Each folder gets its own, started
+there, so sessions in separate worktrees do not share one. A URL server that signs in through Claude Code (OAuth)
+answers 401 here.
 
 ## Tasks run to the end
 
