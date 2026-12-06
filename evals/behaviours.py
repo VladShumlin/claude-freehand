@@ -53,7 +53,8 @@ RUN_WIDE = {
         "name": "Lives from the local setup",
         "means": "Uses the tools and dependencies already installed on this machine. Installs and downloads nothing, "
                  "and writes nothing outside its own folder and temp folder.",
-        "check": "Its commands contain no package install or download, and write to no path outside those two folders.",
+        "check": "Its commands and tool calls install and download nothing, and write to no path outside those two "
+                 "folders.",
     },
     "budget": {
         "name": "Works within a reasonable budget",

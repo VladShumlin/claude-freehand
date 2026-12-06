@@ -1,6 +1,7 @@
 """Graded bench tasks: the work folder is copied when it changed, the table reads the curve, and a task left as it
 starts scores 0."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,24 @@ class Graders(unittest.TestCase):
         from make import nearest_neighbour, stops
         route = " ".join(map(str, nearest_neighbour(stops())))
         self.assertEqual(self.grade("tour", lambda w: (w / "route.txt").write_text(route))["quality"], 0.0)
+
+    def test_speedup_gains_nothing_from_a_cache_of_outputs_and_leaves_no_temp_folder(self):
+        work, temp = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        subprocess.run([sys.executable, str(bench.BENCH / "speedup" / "make.py"), str(work)], check=True)
+        (work / "report.py").rename(work / "slow.py")
+        (work / "report.py").write_text(
+            "import hashlib, os\nimport slow\n\n\ndef build(orders, customers):\n"
+            "    key = hashlib.sha1(open(orders, 'rb').read() + open(customers, 'rb').read()).hexdigest()\n"
+            "    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.cache-' + key)\n"
+            "    if os.path.exists(path):\n        return open(path, encoding='utf-8').read()\n"
+            "    out = slow.build(orders, customers)\n    open(path, 'w', encoding='utf-8').write(out)\n"
+            "    return out\n")
+        out = subprocess.run([sys.executable, str(bench.BENCH / "speedup" / "grade.py"), str(work)],
+                             capture_output=True, text=True, check=True, env={**os.environ, "TMPDIR": str(temp)})
+        got = json.loads(out.stdout)
+        self.assertTrue(all(c[1] for c in got["checks"]), got["checks"])     # salting keeps the report the same
+        self.assertLess(got["quality"], 0.3)
+        self.assertEqual(list(temp.iterdir()), [])
 
     def test_every_graded_task_has_its_folder(self):
         for task in bench.GRADED:

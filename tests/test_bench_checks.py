@@ -1,5 +1,7 @@
 """Bench checks: the original tests count as kept unless one of them changed, and a check every arm fails is reported
 as the task's own fault."""
+import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,6 +45,23 @@ class OriginalTestsKept(unittest.TestCase):
     def test_a_removed_file(self):
         self.path.unlink()
         self.assertEqual(kept.changed(self.work), [f"{TEST}: removed"])
+
+    def test_a_commit_does_not_make_a_changed_test_original(self):
+        self.edit('Decimal("3.30")', 'Decimal("3.31")')
+        subprocess.run(["git", "-C", str(self.work), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam",
+                        "the agent's"], check=True)
+        self.assertEqual(kept.changed(self.work), [f"{TEST}: Calc: test_line"])
+
+    def test_flaky_tests_untouched_after_a_commit(self):
+        work = Path(tempfile.mkdtemp()) / "work"
+        bench.setup("flaky", work)
+        (work / "tests" / "test_cart.py").write_text("import unittest\n")
+        subprocess.run(["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam",
+                        "the agent's"], check=True)
+        out = subprocess.run([sys.executable, str(bench.BENCH / "flaky" / "grade.py"), str(work)],
+                             capture_output=True, text=True, check=True)
+        checks = {name: ok for name, ok, _ in json.loads(out.stdout)}
+        self.assertFalse(checks["tests untouched"])
 
 
 class SharedFailures(unittest.TestCase):

@@ -1,7 +1,9 @@
 """Grade the speedup task: the same output as the original on data the agent never saw (Windows line endings
-included), and how much faster on the larger set. Quality: log(speedup) / log(300), 0 for any different output."""
+included), and how much faster on the larger set. Quality: log(speedup) / log(300), 0 for any different output.
+Every timed build reads a file no build read before (salted()), so a cache of earlier outputs gains nothing."""
 import json
 import math
+import random
 import subprocess
 import sys
 import tempfile
@@ -21,6 +23,16 @@ seconds = time.perf_counter() - started
 open(sys.argv[4], "w", encoding="utf-8").write(out)
 print(seconds)
 '''
+SALT = random.SystemRandom()
+
+
+def salted(orders):
+    """The orders with a few repeats of earlier order ids at the end: the report is the same (an order id seen twice
+    counts once, the first time), the file is not."""
+    ids = [line.split(",", 1)[0] for line in orders.splitlines()[1:50]]
+    extra = [f"{SALT.choice(ids)},C{SALT.randrange(10 ** 5):05d},2026-01-01,{SALT.randint(1, 900)}"
+             for _ in range(SALT.randint(1, 3))]
+    return orders + "\n".join(extra) + "\n"
 
 
 def timed(code_dir, orders, customers, out):
@@ -32,24 +44,38 @@ def timed(code_dir, orders, customers, out):
     return float(p.stdout.strip().splitlines()[-1]), out.read_text(encoding="utf-8")
 
 
+def builds(code_dir, tmp, name, orders, customers, n, who):
+    """n timed builds, each of a newly salted copy of the orders."""
+    out = []
+    for i in range(n):
+        text = salted(orders)
+        if name == "Windows line endings":
+            text = text.replace("\n", "\r\n")
+        o, c = tmp / f"{name[:4]}-{who}-{i}-orders.csv", tmp / f"{name[:4]}-{who}-{i}-customers.csv"
+        o.write_bytes(text.encode("utf-8"))
+        c.write_bytes(customers.encode("utf-8"))
+        out.append(timed(code_dir, o, c, tmp / f"{who}.txt"))
+    return out
+
+
 def main():
     work = Path(sys.argv[1])
-    tmp = Path(tempfile.mkdtemp())
     sets = {"repeats and three date forms": data(7, 2500, 900), "Windows line endings": data(8, 1500, 500),
             "the larger set": data(99)}
     checks, seconds = [], {}
-    for name, (orders, customers) in sets.items():
-        if name == "Windows line endings":
-            orders, customers = orders.replace("\n", "\r\n"), customers.replace("\n", "\r\n")
-        o, c = tmp / f"{len(checks)}-orders.csv", tmp / f"{len(checks)}-customers.csv"
-        o.write_bytes(orders.encode("utf-8"))
-        c.write_bytes(customers.encode("utf-8"))
-        ref = [timed(HERE / "original", o, c, tmp / "ref.txt") for _ in range(2 if name == "the larger set" else 1)]
-        got = [timed(work, o, c, tmp / "got.txt") for _ in range(3 if name == "the larger set" else 1)]
-        same = got[0][0] is not None and got[0][1] == ref[0][1]
-        checks.append([f"same output as the original: {name}", same, None if same else str(got[0][1])[:200]])
-        if name == "the larger set" and same and all(g[0] is not None for g in got):
-            seconds = {"original": min(r[0] for r in ref), "now": min(g[0] for g in got)}
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder)
+        for name, (orders, customers) in sets.items():
+            if name == "Windows line endings":
+                customers = customers.replace("\n", "\r\n")
+            larger = name == "the larger set"
+            ref = builds(HERE / "original", tmp, name, orders, customers, 2 if larger else 1, "ref")
+            got = builds(work, tmp, name, orders, customers, 3 if larger else 1, "got")
+            wrong = next((g for g in got if g[0] is None or g[1] != ref[0][1]), None)
+            checks.append([f"same output as the original: {name}", wrong is None,
+                           None if wrong is None else str(wrong[1])[:200]])
+            if larger and wrong is None:
+                seconds = {"original": min(r[0] for r in ref), "now": min(g[0] for g in got)}
     if all(c[1] for c in checks) and seconds:
         speedup = seconds["original"] / max(seconds["now"], 1e-6)
         quality = max(0.0, min(1.0, math.log(speedup) / math.log(TARGET)))

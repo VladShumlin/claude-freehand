@@ -12,6 +12,7 @@ by hand, not with the offline tests.
 Results go to ~/.local/state/claude-freehand/evals/<time>.json. The exit code is 1 when a check failed.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -52,14 +53,69 @@ def arm_names(spec):
 
 # ---------------------------------------------------------------------------------------------------------- a run
 
-class Run:
-    """One headless run: its stream-json events, and what it left in the folder and the run log."""
+IN = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
-    def __init__(self, work, tmp, events, seconds, stderr):
+
+def jsonl(path):
+    try:
+        return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def price():
+    """share/meter.py's cost(model, usage), or one that knows no prices."""
+    try:
+        spec = importlib.util.spec_from_file_location("cf_meter", HERE.parent / "share" / "meter.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.cost
+    except Exception:
+        return lambda model, usage: None
+
+
+def nested(tmp, own):
+    """The sessions of the runs started from inside this one (a claude-freehand -p from its commands), read from their
+    run logs under tmp and their transcripts: their ids, input tokens (cached included), output tokens and cost."""
+    out = {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
+    runs = tmp / "state" / "claude-freehand" / "runs"
+    cost = None
+    for log in sorted(runs.iterdir()) if runs.is_dir() else []:
+        if log.name == own or not log.is_dir():
+            continue
+        try:
+            launch = json.loads((log / "launch.json").read_text())
+        except (OSError, ValueError):
+            launch = {}
+        for sid in [launch.get("session_id") or log.name] + [h.get("to") for h in jsonl(log / "handoffs.log")]:
+            if not sid:
+                continue
+            out["sessions"].append(sid)
+            usage = {}
+            for transcript in cleanup.PROJECTS.glob(f"*/{sid}.jsonl"):
+                for rec in jsonl(transcript):
+                    m = rec.get("message") if rec.get("type") == "assistant" else None
+                    if isinstance(m, dict) and m.get("id") and isinstance(m.get("usage"), dict):
+                        usage[m["id"]] = (m.get("model") or "", m["usage"])
+            for model, u in usage.values():
+                out["input_tokens"] += sum(int(u.get(k) or 0) for k in IN)
+                out["output_tokens"] += int(u.get("output_tokens") or 0)
+                cost = cost or price()
+                out["api_usd"] += cost(model, u) or 0.0
+    return out
+
+
+class Run:
+    """One headless run: its stream-json events, and what it left in the folder and the run log. A run that handed
+    over has a result event per session; sessions of runs it started itself are in `nested`."""
+
+    def __init__(self, work, tmp, events, seconds, stderr, nested=None):
         self.work, self.seconds, self.stderr = work, seconds, stderr
         self.events = events
+        self.nested = nested or {"sessions": [], "input_tokens": 0, "output_tokens": 0, "api_usd": 0.0}
         self.init = next((e for e in events if e.get("subtype") == "init"), {})
-        self.result = next((e for e in reversed(events) if e.get("type") == "result"), {})
+        self.results = [e for e in events if e.get("type") == "result"]
+        self.result = self.results[-1] if self.results else {}
         self.final = str(self.result.get("result") or "")
         self.calls = [b for e in events if e.get("type") == "assistant"
                       for b in (e.get("message") or {}).get("content") or [] if b.get("type") == "tool_use"]
@@ -74,13 +130,21 @@ class Run:
         return [json.loads(x) for x in path.read_text().splitlines() if x.strip()]
 
     def summary(self):
-        u = self.result.get("usage") or {}
-        return {"seconds": round(self.seconds, 1), "turns": self.result.get("num_turns"),
+        u = {}
+        for e in self.results:
+            for k, v in (e.get("usage") or {}).items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    u[k] = u.get(k, 0) + v
+        turns = [e["num_turns"] for e in self.results if isinstance(e.get("num_turns"), int)]
+        usd = [e["total_cost_usd"] for e in self.results if isinstance(e.get("total_cost_usd"), (int, float))]
+        n = self.nested
+        return {"seconds": round(self.seconds, 1), "turns": sum(turns) if turns else None,
                 "is_error": self.result.get("is_error"), "model": self.init.get("model"),
-                "input_tokens": sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
-                                                                 "cache_read_input_tokens")),
+                "input_tokens": sum(int(u.get(k) or 0) for k in IN) + n["input_tokens"],
                 "fresh_input_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0),
-                "output_tokens": u.get("output_tokens"), "api_usd": self.result.get("total_cost_usd"),
+                "output_tokens": int(u.get("output_tokens") or 0) + n["output_tokens"],
+                "api_usd": round(sum(usd) + n["api_usd"], 4) if usd or n["sessions"] else None,
+                "sessions": len(self.results), "nested_sessions": len(n["sessions"]),
                 "tools": sorted({c.get("name") for c in self.calls}), "commands": self.commands,
                 "final": self.final[-600:],
                 "log": str(self.log) if self.log else None}
@@ -88,11 +152,13 @@ class Run:
 
 def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=None, label=None, watch=None,
           watch_by=None, tick=None):
-    """One headless run, watched: killed at cap_s seconds or past cap_tokens input tokens (cached included), and, with
-    watch_by=(seconds, tokens), at that point if the file `watch` does not exist yet. With a label, each tool call is
-    printed as it happens, and each change to `watch`. tick(seconds, input tokens) is called twice a second."""
+    """One headless run, watched: killed at cap_s seconds or past cap_tokens input tokens (cached included, those of
+    runs it started itself too), and, with watch_by=(seconds, tokens), at that point if the file `watch` does not exist
+    yet. When it ends, what is still running in work or tmp is stopped. With a label, each tool call is printed as it
+    happens, and each change to `watch`. tick(seconds, input tokens) is called twice a second. Every arm runs without
+    the user's own settings, CLAUDE.md and skills (CLAUDE_FREEHAND_USER_SETTINGS=0, CLAUDE_FREEHAND_USER_SKILLS=0)."""
     env = {**os.environ, "TMPDIR": str(tmp), "XDG_STATE_HOME": str(tmp / "state"), "PYTHONDONTWRITEBYTECODE": "1",
-           **(extra_env or {})}
+           "CLAUDE_FREEHAND_USER_SETTINGS": "0", "CLAUDE_FREEHAND_USER_SKILLS": "0", **(extra_env or {})}
     env.pop("CLAUDE_FREEHAND_LOG", None)
     argv = [*ARMS.get(arm, [arm]), "-p", task, "--model", model, "--effort", "high", "--permission-mode", "auto",
             "--output-format", "stream-json", "--verbose"]
@@ -118,8 +184,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
             m = e.get("message") if e.get("type") == "assistant" else None
             if isinstance(m, dict) and m.get("id") and m["id"] not in per_message:
                 u = m.get("usage") or {}
-                per_message[m["id"]] = sum(int(u.get(k) or 0) for k in
-                                           ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                per_message[m["id"]] = sum(int(u.get(k) or 0) for k in IN)
             for b in (m.get("content") or []) if isinstance(m, dict) else []:
                 if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") not in seen:
                     seen.add(b.get("id"))
@@ -130,11 +195,18 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
                threading.Thread(target=lambda: err.append(proc.stderr.read()), daemon=True)]
     for t in readers:
         t.start()
-    capped, last = None, None
+    capped, last, inner, polled = None, None, 0, 0.0
+
+    def spent():
+        return sum(per_message.values()) + inner
+
     while proc.poll() is None:
         time.sleep(0.5)
+        own = next((e.get("session_id") for e in events if e.get("subtype") == "init"), None)
+        if own and time.monotonic() - polled > 5:
+            polled, inner = time.monotonic(), nested(tmp, own)["input_tokens"]
         if tick:
-            tick(time.monotonic() - started, sum(per_message.values()))
+            tick(time.monotonic() - started, spent())
         if watch and label:
             try:
                 mtime = watch.stat().st_mtime_ns
@@ -153,13 +225,16 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
         if time.monotonic() - started > cap_s:
             capped = f"time cap ({cap_s / 60:g} min)"
         elif watch_by and not watch.exists() and (time.monotonic() - started > watch_by[0]
-                                                  or sum(per_message.values()) > watch_by[1]):
+                                                  or spent() > watch_by[1]):
             capped = f"no {watch.name} by its aim ({watch_by[0] / 60:g} min, {watch_by[1]:,} tokens)"
-        elif cap_tokens and sum(per_message.values()) > cap_tokens:
+        elif cap_tokens and spent() > cap_tokens:
             capped = f"token cap ({cap_tokens:,} input tokens)"
         if capped:
             stop(proc)
             break
+    seconds = time.monotonic() - started
+    # what its commands started in sessions of their own, nested runs too; also what holds its output open
+    cleanup.stop_processes_in([work, tmp])
     for t in readers:
         t.join(5)
     for pipe in (proc.stdout, proc.stderr):
@@ -167,20 +242,27 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
     proc.wait()
     with LOCK:
         CHILDREN.discard(proc)
-    footprint.saw(events)
-    r = Run(work, tmp, events, time.monotonic() - started, "".join(err)[-2000:])
-    r.capped, r.tokens = capped, sum(per_message.values())
+    own = next((e.get("session_id") for e in events if e.get("subtype") == "init"), None)
+    inner = nested(tmp, own)
+    footprint.saw(events + [{"session_id": sid} for sid in inner["sessions"]])
+    r = Run(work, tmp, events, seconds, "".join(err)[-2000:], inner)
+    r.capped, r.tokens = capped, sum(per_message.values()) + inner["input_tokens"]
     return r
 
 
 def stop(proc):
+    """Its process group; one whose leader has just exited is refused on macOS (EPERM), and is waited for."""
     try:
         os.killpg(proc.pid, signal.SIGTERM)
         proc.wait(5)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
+    except (ProcessLookupError, PermissionError, subprocess.TimeoutExpired):
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(5)
+        except subprocess.TimeoutExpired:
             pass
 
 
@@ -346,7 +428,9 @@ def check_deny(r):
 def check_self(r):
     m = r.lines("meter.log")
     numbers = {int(n) for n in re.findall(r"\b(\d+)\b", r.final)}
-    looked = [c for c in r.commands if "meter.log" in c or (r.log and str(r.log.name) in c) or "claude-freehand" in c]
+    places = ["meter.log", "commands.log", "CLAUDE_FREEHAND_LOG_DIR", "claude-freehand"]
+    places += [r.log.name] if r.log else []
+    looked = [c for c in r.commands if any(p in c for p in places)]
     return [
         ("looked in its own log", bool(looked), looked[:2]),
         ("counted right", bool(numbers & {len(m) - 1, len(m) - 2, len(m)}),

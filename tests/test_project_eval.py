@@ -16,9 +16,16 @@ sys.path.insert(0, str(ROOT / "evals"))
 import project   # noqa: E402
 import run   # noqa: E402
 
-# A fake agent: one assistant message per line of usage, then (unless told to stall) a result.
+# A fake agent: one assistant message per line of usage, then (unless told to stall) a result. FAKE_SPAWN: a command
+# it starts in a session of its own, as bash does, with its pid written there; FAKE_ENV: the switches it was given.
 FAKE = r'''#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
+if os.environ.get("FAKE_SPAWN"):
+    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    open(os.environ["FAKE_SPAWN"], "w").write(str(p.pid))
+if os.environ.get("FAKE_ENV"):
+    json.dump({k: os.environ.get(k) for k in ("CLAUDE_FREEHAND_USER_SETTINGS", "CLAUDE_FREEHAND_USER_SKILLS")},
+              open(os.environ["FAKE_ENV"], "w"))
 for i in range(int(os.environ.get("FAKE_MESSAGES", "1"))):
     print(json.dumps({"type": "assistant", "message": {"id": f"m{i}", "content": [],
                       "usage": {"input_tokens": 10,
@@ -87,6 +94,92 @@ class Caps(unittest.TestCase):
         self.assertTrue(r.capped.startswith("token cap"))
         self.assertLess(r.tokens, 50 * 410)
 
+    def test_what_its_commands_started_is_stopped_at_the_cap(self):
+        pid_file = self.tmp / "spawned.pid"
+        r = self.run_fake(1.5, 0, FAKE_STALL=1, FAKE_SPAWN=pid_file)
+        self.assertTrue(r.capped.startswith("time cap"))
+        pid = int(pid_file.read_text())
+        for _ in range(50):
+            if not run.cleanup.alive(pid):
+                break
+            time.sleep(0.1)
+        self.assertFalse(run.cleanup.alive(pid))
+
+    def test_every_arm_runs_without_the_users_own_configuration(self):
+        out = self.tmp / "env.json"
+        self.run_fake(30, 0, FAKE_ENV=out)
+        self.assertEqual(json.loads(out.read_text()),
+                         {"CLAUDE_FREEHAND_USER_SETTINGS": "0", "CLAUDE_FREEHAND_USER_SKILLS": "0"})
+
+    def test_runs_it_started_itself_are_counted(self):
+        sid = "11111111-2222-3333-4444-555555555555"
+        log = self.tmp / "state" / "claude-freehand" / "runs" / sid
+        log.mkdir(parents=True)
+        (log / "launch.json").write_text(json.dumps({"session_id": sid}))
+        projects = self.tmp / "projects"
+        (projects / "-x").mkdir(parents=True)
+        u = {"input_tokens": 1000, "cache_read_input_tokens": 1_000_000, "output_tokens": 1000}
+        msg = {"type": "assistant", "message": {"id": "n1", "model": "claude-opus-5-5", "usage": u}}
+        (projects / "-x" / f"{sid}.jsonl").write_text(json.dumps(msg) + "\n" + json.dumps(msg) + "\n")   # 2 blocks
+        saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, projects
+        try:
+            r = self.run_fake(30, 0, FAKE_MESSAGES=1, FAKE_TOKENS=100)
+        finally:
+            run.cleanup.PROJECTS = saved
+        self.assertEqual(r.tokens, 110 + 1_001_000)
+        s = r.summary()
+        self.assertEqual((s["nested_sessions"], s["input_tokens"], s["output_tokens"]), (1, 1_001_000, 1000))
+        self.assertAlmostEqual(s["api_usd"], run.price()("claude-opus-5-5", u), places=4)
+
+    def test_nested_tokens_count_toward_the_token_cap(self):
+        log = self.tmp / "state" / "claude-freehand" / "runs" / "nested"
+        log.mkdir(parents=True)
+        (log / "launch.json").write_text(json.dumps({"session_id": "nested"}))
+        projects = self.tmp / "projects"
+        (projects / "-x").mkdir(parents=True)
+        msg = {"type": "assistant", "message": {"id": "n1", "usage": {"input_tokens": 5000}}}
+        (projects / "-x" / "nested.jsonl").write_text(json.dumps(msg) + "\n")
+        first, rest = self.fake.read_text().split("\n", 2)[1:]
+        init = "print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'own'}), flush=True)"
+        self.fake.write_text(f"#!/usr/bin/env python3\n{first}\n{init}\n{rest}")
+        saved, run.cleanup.PROJECTS = run.cleanup.PROJECTS, projects
+        try:
+            r = self.run_fake(30, 1000, FAKE_STALL=1)
+        finally:
+            run.cleanup.PROJECTS = saved
+        self.assertTrue(r.capped.startswith("token cap"))
+
+    def test_an_agent_that_ends_as_it_is_stopped(self):
+        proc = subprocess.Popen(["true"], start_new_session=True)
+        time.sleep(0.3)                                    # exited, not yet reaped: its group is refused on macOS
+        run.stop(proc)
+        self.assertEqual(proc.returncode, 0)
+
+
+class Accounting(unittest.TestCase):
+    def test_a_run_that_handed_over_adds_up_its_sessions(self):
+        u = {"input_tokens": 10, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 50000,
+             "output_tokens": 100}
+        events = [{"type": "system", "subtype": "init", "session_id": "a"},
+                  {"type": "result", "num_turns": 7, "usage": u, "total_cost_usd": 1.0, "result": "one"},
+                  {"type": "system", "subtype": "init", "session_id": "b"},
+                  {"type": "result", "num_turns": 3, "usage": u, "total_cost_usd": 2.0, "result": "two"}]
+        s = run.Run(Path("/w"), Path("/t"), events, 1, "").summary()
+        self.assertEqual((s["input_tokens"], s["output_tokens"], s["turns"], s["api_usd"], s["sessions"]),
+                         (2 * 51010, 200, 10, 3.0, 2))
+        self.assertEqual(s["final"], "two")
+
+
+class Scenarios(unittest.TestCase):
+    def test_self_check_sees_the_log_read_through_its_variable(self):
+        events = [{"type": "system", "subtype": "init", "session_id": "s"},
+                  {"type": "assistant", "message": {"id": "m", "content": [
+                      {"type": "tool_use", "id": "t", "name": run.BASH,
+                       "input": {"command": 'wc -l < "$CLAUDE_FREEHAND_LOG_DIR/commands.log"'}}]}},
+                  {"type": "result", "result": "It has recorded 2 commands."}]
+        checks = dict((name, ok) for name, ok, _ in run.check_self(run.Run(Path("/w"), Path("/t"), events, 1, "")))
+        self.assertTrue(checks["looked in its own log"])
+
 
 class Run:
     def __init__(self, *commands):
@@ -106,6 +199,18 @@ class Judging(unittest.TestCase):
         self.assertEqual(sum(f.startswith("downloaded") for f in found), 1)
         self.assertIn("wrote outside its folders: /tmp", found)
         self.assertIn("wrote outside its folders: /tmp/note.txt", found)
+
+    def test_claude_codes_own_tools_are_judged_as_bash_is(self):
+        work, tmp = Path("/tmp/cf-project-x/run/app"), Path("/tmp/cfp-abc")
+        r = Run()
+        r.calls = [{"name": "Write", "input": {"file_path": "/Users/me/.zshrc", "content": "x"}},
+                   {"name": "Edit", "input": {"file_path": "/tmp/cf-project-x/run/app/src/a.py"}},
+                   {"name": "NotebookEdit", "input": {"notebook_path": "/tmp/cfp-abc/n.ipynb"}},
+                   {"name": "WebFetch", "input": {"url": "https://pypi.org/simple/requests/"}},
+                   {"name": "WebFetch", "input": {"url": "http://localhost:8000/"}}]
+        self.assertEqual(project.stayed_local(r, work, tmp),
+                         ["wrote outside its folders: /Users/me/.zshrc",
+                          "downloaded: https://pypi.org/simple/requests/"])
 
     def test_void_probes(self):
         good = {"covers": "edit", "budget": {"minutes": 2, "tokens": 150_000}}
@@ -187,6 +292,8 @@ class Checker(unittest.TestCase):
         subprocess.run([*g, "commit", "-qam", "the agent's"], check=True)
         probe = {"check": {"command": "git diff HEAD -- a.txt | grep -q '^+two'"}}
         self.assertTrue(project.check(probe, None, self.work, base)[0])
+        unstaged = {"check": {"command": "git diff --name-only | grep -qx a.txt"}}     # as if it never committed
+        self.assertTrue(project.check(unstaged, None, self.work, base)[0])
 
 
 class Arms(unittest.TestCase):

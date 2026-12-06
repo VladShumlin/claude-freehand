@@ -9,7 +9,9 @@
 Arms (evals/run.py ARMS): claude-freehand; claude as you have it configured (plugins, MCP servers, output style);
 claude-clean, Claude Code's own prompt and tools without your profile. The gap from claude to claude-clean is what
 your profile costs; the gap from claude-clean to claude-freehand is what the Freehand way changes. Every arm gets the
-same model, effort high and auto mode, and the same task text. Each task's grade.py checks the result with tests and
+same model, effort high and auto mode, and the same task text; claude-freehand runs without your own settings, CLAUDE.md
+and skills, as claude-clean does. Tokens and dollars count every session of a run: each one after a handoff, and those
+of a claude-freehand -p it starts. Each task's grade.py checks the result with tests and
 facts the agent never sees, and every run is checked for the run-wide behaviours of evals/behaviours.py. A check that
 every arm fails is printed as the task's likely fault. Results: ~/.local/state/claude-freehand/evals/bench-<time>.json.
 

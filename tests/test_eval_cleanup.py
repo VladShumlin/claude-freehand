@@ -105,6 +105,31 @@ class Footprint(unittest.TestCase):
         cleanup.Run(root).register()
         self.assertNotIn(root, cleanup.sweep(really=False))
 
+    def test_the_transcripts_of_a_running_eval_are_not_swept(self):
+        live = Path(tempfile.mkdtemp(prefix="cf-bench-live-"))
+        try:
+            cleanup.Run(live).register()                                   # this process: running
+            mine = cleanup.PROJECTS / cleanup.encoded(live / "work")
+            gone = cleanup.PROJECTS / cleanup.encoded(Path(tempfile.gettempdir()) / "cf-bench-gone-x" / "work")
+            for d in (mine, gone):
+                d.mkdir()
+                (d / f"{SID}.jsonl").write_text("{}")
+            found = cleanup.sweep(really=False)
+            self.assertIn(gone, found)
+            self.assertNotIn(mine, found)
+        finally:
+            shutil.rmtree(live, ignore_errors=True)
+
+    def test_the_launchers_read_only_folder_goes(self):
+        root = self.tmp / "cf-bench-r"
+        share = root / "tmp" / "claude-freehand-share.abc123"
+        (share / "sub").mkdir(parents=True)
+        (share / "sub" / "shell.py").write_text("x")
+        (root / "tmp" / "claude-freehand.def456").mkdir()
+        subprocess.run(["chmod", "-R", "a-w", str(share)], check=True)
+        cleanup.Run(root).register().discard()
+        self.assertFalse(root.exists())
+
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()

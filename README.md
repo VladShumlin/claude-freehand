@@ -117,7 +117,8 @@ browser keeps its page. Connectors go through Claude Code, which holds their sig
 Eleven tasks from `python3 evals/bench.py`. Eight are pass/fail with hidden graders; three have no single right answer
 and are scored on quality, on data the agent never sees. Each runs three ways:
 
-- **`claude-freehand`**
+- **`claude-freehand`**, without your own settings, `CLAUDE.md` and skills (`CLAUDE_FREEHAND_USER_SETTINGS=0`,
+  `CLAUDE_FREEHAND_USER_SKILLS=0`), as fresh Claude Code runs without them
 - **Claude Code**, fresh: its own prompt and tools, nothing installed. The fair comparison, and the one in the headline.
 - **Claude Code + plugins**: the same with the plugins and MCP servers of the machine the benchmark ran on. Everything
   you install adds to every request; this shows how much for one well-stocked setup. With few plugins, yours is

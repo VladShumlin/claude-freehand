@@ -149,12 +149,17 @@ tests are in `evals/behaviours.py`.
    behaviour: a task, a check a program runs afterwards, and a budget. A probe whose check passes before any work, or
    whose budget is over a quarter of the caps, is void.
 3. **Run.** Each probe runs on every arm with the same model, capped at 8 minutes and 1.5M input tokens
-   (`--cap-minutes`, `--cap-tokens`). `--plan <results>` reruns earlier probes.
+   (`--cap-minutes`, `--cap-tokens`). No arm gets your own settings, `CLAUDE.md` or skills
+   (`CLAUDE_FREEHAND_USER_SETTINGS=0`, `CLAUDE_FREEHAND_USER_SKILLS=0`). Tokens, cost and the caps count every session
+   a run has: each one after a handoff, and those of any `claude-freehand -p` it starts. When a run ends or is stopped
+   at a cap, what is still running in its folders is stopped too. `--plan <results>` reruns earlier probes.
 4. **Validate.** A run passes when its check passes, nothing was installed or downloaded, nothing was written outside
-   its folders, and the caps held. A commit the agent made is undone first, its changes kept.
-5. **Discard.** The worktrees, temp folders and the sessions' transcripts are removed, also on Ctrl-C. The repository
-   must then be exactly as before: files, HEAD, status and every ref, or the run fails. `python3 evals/cleanup.py`
-   finds what a killed run left.
+   its folders (read from its commands and from the paths and pages Claude Code's own tools were given), and the caps
+   held. A commit the agent made is undone first, its changes kept unstaged in the work tree.
+5. **Discard.** The worktrees, temp folders (the launcher's own, its read-only copy of `share/` included) and the
+   sessions' transcripts are removed, also on Ctrl-C. The repository must then be exactly as before: files, HEAD,
+   status and every ref, or the run fails. `python3 evals/cleanup.py` finds what a killed run left, and leaves alone
+   what a running eval owns.
 
 ## Compared with Freehand
 

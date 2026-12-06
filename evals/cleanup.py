@@ -7,12 +7,12 @@ A headless Claude Code run in a folder leaves, besides the folder itself (and it
 
 Every eval registers its temp folder in ~/.cache/claude-freehand/evals/<pid>-<folder>.json before it starts an agent,
 and adds each worktree and session id it makes. discard() stops what an agent left running in those folders (a
-server it started in the background), then removes exactly those: the worktrees (with
-`git worktree remove`) and a branch one ends on that did not exist when the run made its first worktree in that
-repository, the temp folder, the transcript folders of paths inside it, and the files and folders named by
-those session ids. Nothing else is touched. sweep() does the same for a run that
-was killed before it could (its process is gone), and for eval transcript folders of paths under the system temp
-folder (cf-eval-*, cf-bench-*, cf-project-*).
+server it started in the background), then removes exactly those: the worktrees (with `git worktree remove`) and a
+branch one ends on that did not exist when the run made its first worktree in that repository, the temp folder (the
+launcher's temp folders in it, its read-only copy of share/ too), the transcript folders of paths inside it, and the
+files and folders named by those session ids. Nothing else is touched. sweep() does the same for a run that was
+killed before it could (its process is gone), and for eval transcript folders of paths under the system temp folder
+(cf-eval-*, cf-bench-*, cf-project-*) that no running eval owns.
 
   python3 evals/cleanup.py          what sweep() would remove
   python3 evals/cleanup.py --yes    remove it
@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -125,15 +126,27 @@ class Run:
                 subprocess.run(["git", "-C", repo, "branch", "-D", head], capture_output=True)
                 gone.append(Path(repo) / ".git" / "refs" / "heads" / head)
         for p in self.leftovers():
-            if p.is_dir() and not p.is_symlink():
-                shutil.rmtree(p, ignore_errors=True)
-            else:
-                p.unlink(missing_ok=True)
+            remove(p)
             gone.append(p)
         for repo in {repo for repo, _ in self.worktrees}:
             subprocess.run(["git", "-C", repo, "worktree", "prune"], capture_output=True)
         self.entry.unlink(missing_ok=True)
         return gone
+
+
+def remove(p: Path) -> None:
+    """A file or a folder, read-only folders inside it included (the launcher's copy of share/ is one)."""
+    if not p.is_dir() or p.is_symlink():
+        p.unlink(missing_ok=True)
+        return
+    for top, dirs, _ in os.walk(p):
+        for d in [top, *(os.path.join(top, n) for n in dirs)]:
+            try:
+                if not os.path.islink(d) and not os.stat(d).st_mode & stat.S_IWUSR:
+                    os.chmod(d, os.stat(d).st_mode | stat.S_IWUSR)
+            except OSError:
+                pass
+    shutil.rmtree(p, ignore_errors=True)
 
 
 def stop_processes_in(folders) -> list:
@@ -193,13 +206,15 @@ def alive(pid: int) -> bool:
 
 def stale() -> list:
     """Runs whose process is gone, and transcript folders of old evals in the system temp folder."""
-    runs = []
+    runs, live = [], []
     for entry in sorted(REGISTRY.glob("*.json")) if REGISTRY.is_dir() else []:
         try:
             data = json.loads(entry.read_text())
         except ValueError:
             continue
-        if not alive(int(data.get("pid", 0))):
+        if alive(int(data.get("pid", 0))):
+            live.append(encoded(data["root"]))
+        else:
             run = Run(data["root"])
             run.sessions = set(data.get("sessions") or [])
             run.also = [Path(p) for p in data.get("also") or [] if str(p).startswith(("/tmp/", "/private/tmp/"))]
@@ -210,7 +225,7 @@ def stale() -> list:
     temp = encoded(tempfile.gettempdir())
     for d in [d for place in (PROJECTS, SCRATCH) if place.is_dir() for d in sorted(place.iterdir())]:
         rest = d.name[len(temp) + 1:] if d.name.startswith(temp + "-") else ""
-        if rest.startswith(PREFIXES):
+        if rest.startswith(PREFIXES) and not any(d.name == m or d.name.startswith(m + "-") for m in live):
             run = Run(Path(tempfile.gettempdir()) / "gone")      # a root that no longer exists; the folder by name
             run.sessions = {f.stem for f in d.glob("*.jsonl") if SESSION.match(f.stem)}
             run.leftovers = (lambda d=d, run=run: [d] + [p for sid in run.sessions for p in per_session(sid)])

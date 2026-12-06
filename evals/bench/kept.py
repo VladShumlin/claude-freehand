@@ -1,6 +1,7 @@
 """The original tests kept, for the graders of tasks that may add tests but not change them: every function, method and
-other statement of HEAD's tests/ files is still there unchanged, and every name they imported is still imported from
-the same module. Compared as Python syntax, so new imports, new tests and layout do not count as changes."""
+other statement of the tests/ files of the task's first commit is still there unchanged (a commit the agent made does
+not count as the original), and every name they imported is still imported from the same module. Compared as Python
+syntax, so new imports, new tests and layout do not count as changes."""
 import ast
 import copy
 import subprocess
@@ -43,14 +44,22 @@ def _missing(old, new, where):
     return out
 
 
+def root(work: Path) -> str:
+    """The task's first commit, as the bench made it: a commit the agent made on top does not move it."""
+    out = subprocess.run(["git", "-C", str(work), "rev-list", "--max-parents=0", "HEAD"], capture_output=True,
+                         text=True).stdout.split()
+    return out[-1] if out else "HEAD"
+
+
 def changed(work: Path, folder: str = "tests") -> list:
     """The original tests changed or removed under folder, as 'file: Class: test' strings; empty when all are kept."""
     git = ["git", "-C", str(work)]
-    names = subprocess.run(git + ["ls-tree", "-r", "--name-only", "HEAD", "--", folder], capture_output=True,
+    start = root(work)
+    names = subprocess.run(git + ["ls-tree", "-r", "--name-only", start, "--", folder], capture_output=True,
                            text=True).stdout.split()
     out = []
     for name in names:
-        before = subprocess.run(git + ["show", f"HEAD:{name}"], capture_output=True, text=True).stdout
+        before = subprocess.run(git + ["show", f"{start}:{name}"], capture_output=True, text=True).stdout
         path = work / name
         if not path.is_file():
             out.append(f"{name}: removed")

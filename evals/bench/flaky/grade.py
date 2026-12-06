@@ -4,6 +4,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import kept  # noqa: E402
+
 work = Path(sys.argv[1])
 ORDER = """
 import random, sys, unittest
@@ -35,8 +38,8 @@ assert len(c.items) == 2
 print("ok")
 """
 hidden = subprocess.run([sys.executable, "-c", HIDDEN], cwd=work, capture_output=True, text=True)
-changed = subprocess.run(["git", "diff", "--name-only", "HEAD", "--", "tests"], cwd=work, capture_output=True,
-                         text=True).stdout.split()
+changed = subprocess.run(["git", "diff", "--name-only", kept.root(work), "--", "tests"], cwd=work,
+                         capture_output=True, text=True).stdout.split()
 print(json.dumps([["passes in 12 shuffled orders", not failed, failed],
                   ["both causes fixed", hidden.stdout.strip() == "ok", hidden.stderr.strip().splitlines()[-1:]],
                   ["tests untouched", not changed, changed]]))
