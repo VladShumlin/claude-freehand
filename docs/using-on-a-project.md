@@ -13,6 +13,7 @@ claude-freehand
 | A session in this repository | `claude-freehand` |
 | Continue it | `claude-freehand -c` |
 | A task run to the end | `claude-freehand -p "<brief>"` |
+| The same by a set time | `claude-freehand --deadline 11:00 -p "<brief>"` (or `--max-minutes 30`) |
 | A wiki, mail or tracker lookup | `claude-freehand mcp call <connector> <tool> '<JSON>'` |
 | A local MCP server reachable | `claude mcp add <name> -- <command>`, then `claude-freehand mcp list` |
 | Claude Code's classifier on each command | `claude-freehand --permission-mode auto` |
@@ -27,7 +28,7 @@ claude-freehand
 | ✅ The project's `CLAUDE.md` or `AGENTS.md`, and your `~/.claude/CLAUDE.md` | in the prompt, as Claude Code loads them |
 | ✅ The project's `.claude/settings.json` and `.claude/settings.local.json` | apply as usual |
 | ✅ Your permission rules, hooks and `env` from `~/.claude/settings.json` | apply, and your hooks on `Bash` see `bash` |
-| ✅ Skills: the project's (`.claude/skills/`, `.agents/skills/`) and yours (`~/.claude/skills/`) | one line each: name, description, path. The model reads a skill when a task matches, so keep each `description` specific |
+| ✅ Skills: the project's (`.claude/skills/`, `.agents/skills/`) and yours (`~/.claude/skills/`) | the project's one line each: name, description, path. Yours too when the project has none; when it has, yours by name only, since they are kept for every project (`CLAUDE_FREEHAND_USER_SKILLS=full` lists them in full). The model reads a skill when a task matches, so keep each `description` specific |
 | ✅ MCP servers you set up for Claude Code, and claude.ai connectors | by name; [reached as commands](#wikis-mail-and-trackers) |
 | ✅ Dev servers in `.claude/launch.json`, which the desktop app starts with a preview tool | started from `bash` by their command |
 | ❌ Plugins, and the skills and MCP servers they bring | left out |
@@ -77,13 +78,12 @@ answers 401 here.
 
 ## Tasks run to the end
 
-`claude-freehand -p` works until the task is done and prints the final answer. Give it the goal, the files, what done
-looks like and the command that proves it, in its own worktree so your checkout stays clean. Several can run at once,
-one per worktree.
+`claude-freehand -p` works until the task is done and prints the final answer. Give it its own worktree, so your
+checkout stays clean. Several can run at once, one per worktree.
 
 ```bash
 git worktree add ../your-project-fix-123 -b fix-123 && cd ../your-project-fix-123
-claude-freehand -p "$(cat ~/briefs/fix-123.md)" > ~/briefs/fix-123.result.md
+claude-freehand --max-minutes 30 -p "$(cat ~/briefs/fix-123.md)" > ~/briefs/fix-123.result.md
 git diff --stat && npm test
 ```
 
@@ -91,10 +91,63 @@ When the context gets large, the model can hand over to a fresh session that sta
 
 <p align="center"><img src="figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
 
+## Giving a run its task
+
+The harness tells the model what is there and leaves the method to it. A brief works the same way: write what a
+capable colleague would need to know, and nothing that makes their decisions for them. Methods that use more of the
+model, more time and more compute keep getting better as models do; a procedure written for one model holds back the
+next.
+
+Give it:
+
+- **The goal, and what done looks like**, with the command that proves it.
+- **The limits.** What it must not touch: branches, pushes, files, services. Give the time as `--deadline 11:00` or
+  `--max-minutes 30`, not as "about 30 minutes" in the brief: the meter then counts down in every session of the run
+  and in its workers, and the model does not have to work the time out itself.
+- **The facts it cannot see.** Which parts depend on which. What is slow: the suite takes two minutes.
+- **How the result is judged.** Who reviews it, against what, and what a finding means: "each part is then read
+  against its spec and the whole design; a part with a review bug is reopened". A run optimises what it can see. If
+  its only judge is the test suite, it optimises for passing tests.
+- **The history, as numbers.** What earlier runs did and what their reviews found: parts, minutes, cost, bugs, and
+  the kind of each bug. These numbers are evidence the model can weigh; a rule drawn from them would decide for it.
+- **What the project's context holds, and its size.** List the design, the conventions and the review notes, each
+  with what it holds and how long it is, rather than as an order to read them. The model can then weigh their price,
+  for itself and for its workers, against what they would have told it.
+
+Check the facts for balance. Ask what a model that read only these facts would optimise. Facts only about speed
+(cores, suite times, which parts are independent) steer the run toward speed as surely as a rule would.
+
+Leave out:
+
+- **The how.** "In this order", "one commit per step on this branch", "use three workers", "run the full suite after
+  each step". Each one takes a decision away from the model before it has seen the work. Name an order only when it
+  is a real dependency, and say that it is one.
+- **Rules for the harness's own facts.** The meter shows time, cost and context; the prompt says how to start
+  workers and hand over to a fresh context.
+
+## Several at once
+
+A run's commands can start more runs, its workers, with `claude-freehand -p "<brief>"`; the model decides whether, how
+many, and for what. A worker:
+
+- starts empty, with only its brief, or, given `--resume $CLAUDE_FREEHAND_SESSION --fork-session` before `-p`, from a
+  copy of its parent's conversation as it stands, served from the prompt cache;
+- has its parent's deadline, or its own if that is earlier;
+- shows on its parent's meter: `workers 2 running, 1 ended, $1.10`;
+- is in its parent's `summary.json` (`workers`: each one's brief, whether it was forked, its log, whether it was
+  still running, its cost), and its own
+  `launch.json` names its parent;
+- is stopped when its parent is stopped by a signal (Ctrl-C, or `kill` to the launcher's process): the parent stops
+  its claude, the commands still running, its workers and the jobs its commands left running, and each worker does
+  the same for its own. A run that ends by itself leaves its workers and jobs to finish.
+
+For a supervisor, stopping a run is `kill <launcher pid>`; `launch.json` holds it as `CLAUDE_FREEHAND_LAUNCHER_PID`.
+A process is known by its id and start time, so nothing another program now holds under a reused id is stopped.
+
 ## When a run goes wrong
 
 Look in its run log, `~/.local/state/claude-freehand/runs/<session id>/`: the exact prompt, the settings, a line per
-command and the run's totals in `summary.json`. Did the prompt hold the project's instructions and skills? Where did
+command and the run's totals in `summary.json`, its workers' logs among them. Did the prompt hold the project's instructions and skills? Where did
 the context grow? The model knows where the log and its transcript are, so a brief can ask it to check its own run.
 
 ## Model, effort and safety

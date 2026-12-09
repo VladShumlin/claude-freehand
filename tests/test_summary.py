@@ -34,7 +34,8 @@ class Summary(Sandbox):
                          ("s1", 2, 4000, 12))
         self.assertEqual((first["context_end"], first["minutes"], first["cached_share"]), (3000, 6.0, 0.995))
         self.assertEqual((second["id"], second["transcript"]), ("s2", None))
-        self.assertEqual(data["commands"], {"count": 3, "minutes": 2.0, "failed": 1, "stopped_at_limit": 1})
+        self.assertEqual(data["commands"], {"count": 3, "minutes": 2.0, "failed": 1, "stopped_at_limit": 1,
+                                            "left_running": 0})
         self.assertEqual(data["exit"], 143)
         self.assertIsNone(first["cost_usd"])                              # no model, no price
 

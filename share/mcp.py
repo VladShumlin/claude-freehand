@@ -856,9 +856,12 @@ def main(argv: list[str]) -> int:
 
 def note(known: dict[str, dict[str, Any]], command: str) -> str:
     """What the prompt says about the servers: their names, and how bash reaches them."""
-    rows = [f"- {n}" + (" (claude.ai connector: its tools are listed by name only; a wrong argument comes back as the "
-                        "server's validation error)" if spec.get("relay") else "")
-            for n, spec in known.items() if spec.get("status") in (None, "connected")]
+    up = {n: spec for n, spec in known.items() if spec.get("status") in (None, "connected")}
+    rows = [f"- {n}" for n, spec in up.items() if not spec.get("relay")]
+    relayed = [n for n, spec in up.items() if spec.get("relay")]
+    if relayed:                                # one note for them all: their tools are named, without schemas
+        rows.append("- claude.ai connectors, whose tools are listed by name only (a wrong argument comes back as the "
+                    "server's validation error): " + "; ".join(relayed))
     return ("<mcp_servers>\nMCP servers the person has set up, reached from bash: "
             f"`{command} tools '<server>'` lists a server's tools, `{command} tools '<server>' <tool>` shows one with "
             f"its input schema, and `{command} call '<server>' <tool> '<JSON arguments>'` calls it.\n"

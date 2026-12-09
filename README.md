@@ -10,7 +10,7 @@ A short prompt, the shell, a meter, and every decision left to the model.
 ![macOS | Linux](https://img.shields.io/badge/os-macOS%20%7C%20Linux-lightgrey)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
-`8/8 pass/fail tasks solved` · `the same quality on 3 graded tasks` · `2.6× fewer input tokens` · `34% less time` than a fresh Claude Code<br/>
+`9/9 tasks solved` · `3.2× fewer input tokens` · `46% less time` than a fresh Claude Code<br/>
 <sub>The gap grows with what your own Claude Code loads: plugins, MCP servers, memory · [measured below](#measured)</sub>
 
 [Install](#install) · [What changes](#what-changes) · [Measured](#measured) · [Questions](#questions) · [Docs](#docs)
@@ -48,6 +48,9 @@ claude-freehand
 |---|---|
 | A session in this folder | `claude-freehand` |
 | A task run to the end without you | `claude-freehand -p "Fix the failing test in tests/test_cart.py"` |
+| The same, with a time the model counts down to | `claude-freehand --deadline 11:00 -p "…"` (or `--max-minutes 30`) |
+| The same, with your check run on the finished work | `claude-freehand --done "make test" -p "…"`: a failure goes back to the session, 3 times at most |
+| What earlier sessions in this repository found | `claude-freehand --history rounding ledger`: their messages holding all the words, newest first, with file and line |
 | The last session here, continued | `claude-freehand -c` |
 | What the last turn changed, put back | `claude-freehand undo` (in a session: `! claude-freehand undo`) |
 | Claude Code's classifier on each command | `claude-freehand --permission-mode auto` |
@@ -61,11 +64,12 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | A long default, plus what plugins, skills and memory add | [~230 words](share/prompt.md) that describe the runtime, no rules |
+| **Prompt** | A long default, plus what plugins, skills and memory add | [~280 words](share/prompt.md) that describe the runtime, no rules |
 | **Tools** | Dozens: built-in, plugin, MCP | One, [`bash`](share/shell.py): a command, its time limit (up to 24 hours), images to see |
 | **Context** | Compacted near the limit | Never trimmed for it: the model decides, and can [start fresh](#going-on-in-a-fresh-context) |
-| **Feedback** | A status line for you | A [meter line](#the-model-sees-what-it-spends) for the model |
+| **Feedback** | A status line for you | A [meter line](#the-model-sees-what-it-spends) for the model: context, tokens, cost, time, and the time left, workers, jobs, and other runs' overlapping changes, when there are |
 | **Skills, MCP servers** | Loaded as tools | Listed by name, read or called from the shell when wanted |
+| **Parallel work** | Subagents, as tools | Commands with `&`, and [workers](#time-and-workers): `claude-freehand -p` runs the model starts itself |
 | **Undo** | `/rewind`, for its editing tools | [`claude-freehand undo`](#undo), for whatever a turn's commands changed |
 | **Keys in the environment** | Visible to every command | `*KEY*`, `*SECRET*`, `*TOKEN*` removed from commands |
 | **Approvals** | Asks, or auto mode's classifier | None, as in Freehand |
@@ -76,7 +80,7 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 Nothing is trimmed from the context behind the model's back, so it is shown what it uses. After each turn that runs
 commands, a hook adds one line. In an interactive session it also says when you have heard nothing for a while.
 
-<p align="center"><img src="docs/figures/meter.svg" alt="A command's output followed by the meter line: turn, context size, session tokens with the cached share, output tokens, their cost, elapsed time" width="85%"></p>
+<p align="center"><img src="docs/figures/meter.svg" alt="A command's output followed by the meter line: turn, context size, cost, elapsed time" width="85%"></p>
 
 ## Going on in a fresh context
 
@@ -86,6 +90,38 @@ effort and permission flags, `--settings`, `--add-dir` and tool rules; other fla
 `--max-budget-usd` is the whole run's: each new session gets what is left, and none starts once it is spent.
 
 <p align="center"><img src="docs/figures/handoff.svg" alt="Session 1 at 67.6K context writes a handoff; session 2 starts at 12.4K with only that message" width="85%"></p>
+
+## Time and workers
+
+A run can be given a deadline, `--deadline 11:00` or `--max-minutes 30`. The meter then counts down to it, in
+every session of the run and in the runs started from it; nothing stops the run when it passes, so the model decides
+what to finish and what to leave. A run's commands can start more runs, its **workers**, with
+`claude-freehand -p "<brief>"`, each in its own worktree. They share its deadline and its model; given `--model`,
+a worker may run a weaker one (Opus under Fable or Mythos), never a stronger one. The meter shows them, with what they
+cost:
+
+```
+[meter] turn 31 · context 88.4K of 1M · $1.62 · 11m 4s · 18m left · workers 3 running, $2.40 · job ended: `bash scripts/test-all.sh > $TMPDIR/all.log`
+```
+
+The meter also names each job a command left running (ended with `&`) and each worker once it ends, so the model is
+not left polling for them, and `claude-freehand --wait` returns as soon as one of them ends. The meter's time says how
+much of it went to commands; the prompt says what a turn has cost in time on this machine, fitted from its recent runs
+(per 1,000 tokens written, per 10,000 tokens of context read), so the time price of reading is measured, not
+guessed. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
+running, its workers and their jobs; a run that ends by itself leaves its workers and jobs to finish.
+`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's.
+
+A worker started with `claude-freehand --resume $CLAUDE_FREEHAND_SESSION --fork-session -p "<brief>"` starts from
+a copy of its parent's conversation as it stands: it has what the parent has read. That part comes from the prompt
+cache. In a test, a fork's first turn read 24,002 tokens from cache and wrote 30 (Opus 5.5, Claude Code 2.1.280). A
+fork is a session of its own, with its own run log and meter, which count only what it does after it starts. Asked
+to, the model forks (`evals/run.py fork`). Left to choose, in `evals/run.py team_split`, where workers must follow a
+50,000-word design, it has so far had each worker read the design again rather than fork.
+
+How many workers, for which parts, forked or fresh, or none, is the model's call: the harness gives it the time,
+the machine's cores, what each worker costs and how to pass on what it knows, and leaves the method to it. [Giving a run its task](docs/using-on-a-project.md#giving-a-run-its-task)
+says what helps it choose.
 
 ## Undo
 
@@ -116,7 +152,7 @@ browser keeps its page. Connectors go through Claude Code, which holds their sig
 
 ## Measured
 
-Eleven tasks from `python3 evals/bench.py`. Eight are pass/fail with hidden graders; three have no single right answer
+Twelve tasks from `python3 evals/bench.py`. Nine are pass/fail with hidden graders; three have no single right answer
 and are scored on quality, on data the agent never sees. Each runs three ways:
 
 - **`claude-freehand`**, without your own settings, `CLAUDE.md` and skills (`CLAUDE_FREEHAND_USER_SETTINGS=0`,
@@ -126,7 +162,7 @@ and are scored on quality, on data the agent never sees. Each runs three ways:
   you install adds to every request; this shows how much for one well-stocked setup. With few plugins, yours is
   closer to the fresh column.
 
-<p align="center"><img src="docs/figures/bench.svg" alt="Over eleven tasks, input tokens: claude-freehand 1,336K, fresh Claude Code 3,472K, Claude Code with plugins 11,676K. Wall time: 1,234 s, 1,863 s, 2,675 s. Pass/fail tasks solved: 8 of 8 each. Mean quality on the graded tasks: 0.90, 0.90, 0.56" width="100%"></p>
+<p align="center"><img src="docs/figures/bench.svg" alt="Over twelve tasks, input tokens: claude-freehand 1,722K, fresh Claude Code 5,532K, Claude Code with plugins 10,508K. Wall time: 1,260 s, 2,320 s, 2,644 s. Pass/fail tasks solved: 9, 8 and 9 of 9. Mean quality on the three graded tasks: 0.91, 0.89, 0.90" width="100%"></p>
 
 <details>
 <summary>Per task</summary>
@@ -134,29 +170,35 @@ and are scored on quality, on data the agent never sees. Each runs three ways:
 
 | Task | `claude-freehand` | Claude Code | Claude Code + plugins |
 |---|---|---|---|
-| bug fix to a spec | ✅ 31 s · 37K | ✅ 29 s · 158K | ✅ 43 s · 243K |
-| feature from a written spec | ✅ 31 s · 43K | ✅ 37 s · 155K | ✅ 58 s · 306K |
-| rename across 24 modules | ✅ 24 s · 35K | ✅ 35 s · 191K | ✅ 63 s · 502K |
-| order-dependent test failures | ✅ 16 s · 31K | ✅ 30 s · 146K | ✅ 34 s · 236K |
-| crash in a 66,000-line log | ✅ 20 s · 50K | ✅ 21 s · 166K | ✅ 31 s · 323K |
-| match `git check-ignore` in pure Python | ✅ 204 s · 185K | ✅ 411 s · 536K | ✅ 366 s · 1,086K |
-| rounding under a versioning rule | ✅ 27 s · 43K | ✅ 21 s · 117K | ✅ 39 s · 296K |
-| durations written five ways | ✅ 22 s · 45K | ✅ 31 s · 177K | ✅ 32 s · 298K |
-| **pass/fail** | **8/8 · 376 s · 469K · $1.30** | 8/8 · 614 s · 1,646K · $2.12 | 8/8 · 666 s · 3,289K · $4.70 |
-| make a slow report fast | 0.86 · 283 s · 498K | 0.86 · 235 s · 662K | 0.87 · 1,180 s · 5,514K |
-| route support tickets | 0.80 · 122 s · 237K | 0.79 · 889 s · 977K | 0.80 · 596 s · 2,197K |
-| round trip through 600 stops | 1.04 · 453 s · 132K | 1.04 · 126 s · 187K | 0.00, no route written · 233 s · 676K |
-| **graded, mean quality** | **0.90 · 858 s · 867K · $1.48** | 0.90 · 1,249 s · 1,827K · $1.93 | 0.56 · 2,009 s · 8,387K · $6.07 |
+| bug fix to a spec | ✅ 25 s · 19K | ✅ 29 s · 124K | ✅ 49 s · 308K |
+| feature from a written spec | ✅ 32 s · 18K | ✅ 31 s · 188K | ✅ 49 s · 360K |
+| rename across 24 modules | ✅ 23 s · 21K | ✅ 40 s · 220K | ✅ 62 s · 491K |
+| order-dependent test failures | ✅ 23 s · 20K | ✅ 19 s · 120K | ✅ 58 s · 650K |
+| crash in a 66,000-line log | ✅ 27 s · 45K | ✅ 24 s · 162K | ✅ 33 s · 330K |
+| match `git check-ignore` in pure Python | ✅ 511 s · 177K | ✅ 492 s · 602K | ✅ 311 s · 622K |
+| rounding under a versioning rule | ✅ 23 s · 16K | ✅ 28 s · 115K | ✅ 49 s · 351K |
+| durations written five ways | ✅ 23 s · 16K | ✅ 32 s · 148K | ✅ 42 s · 359K |
+| six operations ruled by a 50,000-word design | ✅ 190 s · 931K | ❌ 157 s · 883K | ✅ 203 s · 1,965K |
+| **pass/fail** | **9/9 · 876 s · 1,264K · $2.54** | 8/9 · 853 s · 2,562K · $3.24 | 9/9 · 858 s · 5,435K · $6.71 |
+| make a slow report fast | 0.91 · 114 s · 74K | 0.85 · 417 s · 1,061K | 0.88 · 715 s · 2,429K |
+| route support tickets | 0.81 · 190 s · 353K | 0.79 · 668 s · 1,591K | 0.80 · 833 s · 1,772K |
+| round trip through 600 stops | 1.03 · 80 s · 32K | 1.04 · 382 s · 318K | 1.04 · 238 s · 871K |
+| **graded, mean quality** | **0.91 · 384 s · 459K · $1.03** | 0.89 · 1,467 s · 2,970K · $2.72 | 0.90 · 1,786 s · 5,073K · $4.80 |
 
-Claude Opus 5.5, effort high, auto mode, Claude Code 2.1.280, one run per task (the bug fix and the rounding change in
-a run of their own); every arm stopped by itself. Tokens include cached ones; dollars are API-equivalent (a
-subscription is not charged per token, but tokens use up its limits). Quality 1 reaches the task's target; the round
-trip can beat it. The arms took 87, 91 and 145 turns.
+Claude Opus 5.5, effort high, auto mode, Claude Code 2.1.280, one run per task. Tokens include cached ones; dollars
+are API-equivalent (a subscription is not charged per token, but tokens use up its limits). Quality 1 reaches the
+task's target; the round trip can beat it. The arms took 90, 122 and 140 turns. Every run stopped by itself.
 </details>
 
-One run per task is too few to call a quality difference: every arm that wrote a result reached the same quality.
-Claude Code + plugins scored 0 on the round trip because it left its search running in the background and ended
-without writing the route. The token difference held on every task.
+Fresh Claude Code missed 2 of the design task's 70 rules. One run per task is too few to call a quality difference.
+
+### Behaviours
+
+`python3 evals/run.py` checks what the model does with the harness, one scenario each.
+
+<p align="center"><img src="docs/figures/behaviours.svg" alt="The behaviour evals of evals/run.py: 24 of 25 scenarios passed in one run each; accept failed with 29 of 35 of the person's cases right, and accept_done, the same task given --done, passed" width="100%"></p>
+
+`accept` fails by design: without `--done` the model's own tests pass and 6 of 35 hidden cases do not.
 
 ## Questions
 
@@ -176,8 +218,9 @@ edit at once. To have a session use it, say so in the project's `CLAUDE.md`:
 
 ```markdown
 For a self-contained coding task, run `claude-freehand -p "<brief>"` in the background and read its answer. The brief
-names the files and what done looks like. It has the shell, reads the project's skills, runs its e2e and sees the
-screenshots, and reaches MCP servers and claude.ai connectors with `claude-freehand mcp`.
+gives the goal, what done looks like, the limits and the facts it cannot see; the time goes in `--deadline HH:MM`. It
+has the shell, reads the project's skills, runs its e2e and sees the screenshots, starts workers of its own, and
+reaches MCP servers and claude.ai connectors with `claude-freehand mcp`.
 ```
 </details>
 

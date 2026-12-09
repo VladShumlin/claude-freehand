@@ -9,7 +9,7 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 230 words that describe the runtime, plus one line per skill and MCP server |
+| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 280 words that describe the runtime, plus a line per skill (yours by name when the project has its own) and per MCP server |
 | **Tools** | Its own, each with rules in its description | One: `bash(command, timeout_s, view)`, about 150 tokens ([`share/shell.py`](../share/shell.py)) |
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
@@ -28,7 +28,7 @@ neither the folder nor the session's temp folder, so sessions in different workt
 
 | Set | Why |
 |---|---|
-| `--system-prompt` | `share/prompt.md`, the date and platform, and what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers |
+| `--system-prompt` | `share/prompt.md`; the date, platform and cores; the runtime (workers, handoff, run log); then what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers; then what a turn of the model has cost in time on this machine (below); last, the deadline if there is one |
 | `--tools ""`, `--mcp-config`, `--strict-mcp-config` | No tool but `bash`. A `--tools` you pass is refused |
 | `--setting-sources project,local` | Leaves out your user settings, which carry plugins |
 | `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
@@ -38,13 +38,34 @@ neither the folder nor the session's temp folder, so sessions in different workt
 | `MCP_TOOL_TIMEOUT` (25 hours) | A command may run as long as the model allows, up to 24 hours |
 | `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `..._BUNDLED_SKILLS`, `..._NONESSENTIAL_TRAFFIC` | No memory, built-in skills, telemetry or update checks (2.5–3 s saved at start) |
 
+The launcher's own flags, not passed to `claude`:
+
+| Flag | Effect |
+|---|---|
+| `--deadline HH:MM` or an ISO time | A deadline the meter counts down to, in every session of the run and in its workers. Not enforced |
+| `--max-minutes N` | The same, N minutes from the start. A headless run that no other run started, ending a session with more than two minutes and a tenth of its time left, is resumed once with the time left; its next reply without a tool call ends the run (`time-left` in `CLAUDE_FREEHAND_DROP` turns it off) |
+| `--max-budget-usd N` | Claude Code's, made the whole run's: each session after a handoff gets what is left |
+| `--done "<command>"` | With `-p`: when the task ends, the command runs in the start folder; if it fails, its exit code and last 60 lines go back to the same session as the next message, at most 3 times (`--done-tries N`). The task, not the system prompt, says so, so a fork's prompt stays the same as its parent's. `summary.json` records each exit |
+
+A worker runs its parent's effort, as it runs its parent's model, unless given `--effort`; a run of its own runs
+`high`. From a run's commands, `claude-freehand --report "<text>"` records a problem for the person (a missing file,
+a refused command, a tool that fails) in the run's `problems.jsonl`; headless runs are told it exists.
+`claude-freehand --history <words>` prints the messages of earlier sessions in this repository and its worktrees
+(claude-freehand's runs, gone worktrees included, and Claude Code's sessions recorded for those folders) that hold all
+the words, case ignored, newest first, each with its file and line; twenty at most, and how many more. A line is
+parsed only when its bytes hold the words, so 800 MB of transcripts take about two seconds.
+
+For evals, `CLAUDE_FREEHAND_DROP=<part>,…` leaves named paragraphs or sentences out of the prompt (`python3
+share/drop.py --list` names them), so what each part changes can be measured by running the same scenarios with and
+without it.
+
 Your own switches:
 
 | Variable | Default | Effect |
 |---|---|---|
 | `CLAUDE_FREEHAND_HIDE_ENV` | `*KEY*:*SECRET*:*TOKEN*` | Variables hidden from commands; empty turns it off. Claude Code's own sign-in variables stay |
 | `CLAUDE_FREEHAND_PROGRESS` | `1` interactive, `0` headless | Tells the model what you see, and adds silence reminders to the meter |
-| `CLAUDE_FREEHAND_USER_SKILLS` | `1` | `0` leaves your own skills out of the prompt |
+| `CLAUDE_FREEHAND_USER_SKILLS` | `1` | Your own skills: in full, or by name when the project has skills of its own. `full` always in full; `0` leaves them out |
 | `CLAUDE_FREEHAND_PERMISSION_MODE` | `bypassPermissions` | The default `--permission-mode`. A run started from a session's commands gets that session's |
 | `CLAUDE_FREEHAND_USER_SETTINGS` | `1` | `0` leaves out your `~/.claude/settings.json` and `~/.claude/CLAUDE.md` |
 | `CLAUDE_FREEHAND_WINDOW` | 1M | The context window the meter reports |
@@ -58,27 +79,38 @@ Your own switches:
 
 - **Secrets hidden** ([`share/shell.py`](../share/shell.py)) runs each command without the matching variables, and
   keeps them in a private file for `claude-freehand mcp`. It is not a sandbox: a `.env` file stays readable.
-- **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). `view` attaches
+- **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). Stopped at
+  that default, the result says so and names the maximum, since the model may not have chosen it. `view` attaches
   image files to the result, which is how the model sees a screenshot.
+- **A job**, something a command left running when it returned (ended with `&`), is recorded in the run folder's
+  `jobs.jsonl`, with the ids and start times of its processes. The meter names it once when it ends.
 
 ## The meter
 
 Each turn that runs commands, the model gets one line with a result ([`share/meter.py`](../share/meter.py)):
 
 ```
-[meter] turn 7 · context 23.4K of 1M · session in 120.1K (83% cached) out 4.2K · $0.27 · 1m 52s
+[meter] turn 7 · context 23.4K of 1M · $0.27 · 1m 52s, 31s in commands
 ```
 
 | Part | Meaning |
 |---|---|
 | `turn 7` | Model calls so far |
 | `context 23.4K of 1M` | The latest request and the window it fills. Nothing compacts it before it is full |
-| `session in … out …` | Tokens over the session, with the share read from the cache |
-| `$0.27` | What those tokens cost at API prices, from a table in `meter.py`; left out for a model it does not list. A subscription is not charged per token, but each turn reads the whole context again, so a large context costs on every turn |
-| `1m 52s` | Time since the session began |
+| `$0.27` | What the session's tokens cost at API prices, from a table in `meter.py`; for a model it does not list, the tokens instead (`session in 120.1K (83% cached) out 4.2K`). A subscription is not charged per token, but each turn reads the whole context again, so a large context costs on every turn |
+| `1m 52s, 31s in commands` | Time since the session began, and how much of it at least one command was running; the rest went to the model's turns |
+| `18m left` | Time to the run's deadline, or `3m past the deadline`; to the second under ten minutes (`1m 50s left`); only with `--deadline` or `--max-minutes` |
+| `workers 2 running, 1 ended, $1.10` · `worker ended: “Convert the readers of…”, $0.42` | Runs started from this one's commands, and what they and their own workers cost; only when there are. Each is named once when it ends, by the first words of its brief |
+| `1 job running` · ``job ended: `bash test-all.sh > all.log` `` | Jobs commands left running; each one named once when it ends |
+| `another run (“Monthly statements…”, in /work/wt-report) changes ledger.py, changed here too` · `commit 1a2b3c4 in feature-x (“Store charges as sent”) changes rates.py, named in ledger.py, changed here` · `another run works in this folder: “Monthly statements…”` | In every run, every twenty seconds at most: what another claude-freehand run in this repository (its launcher alive, not this run's own workers or the run that started it) or a commit since this run started on another branch changes, but only where it meets this run's own changes: a file both changed, or a file whose name (four letters or more, not a generic one) a file this run changed holds as a word. Another run's changes are counted from where the two branches meet. Each told once, three at most in a line. A run in the same folder is named once, whatever it changes |
 
 In an interactive session it also says when you have heard nothing for 5 replies or 60 seconds, at most three times
 per message.
+
+A command's output reaches the model only when the command returns, and the meter with it, so a command that sleeps
+hears nothing until it ends. `claude-freehand --wait [seconds]`, run from a run's commands, returns as soon as one of
+its workers or jobs ends and names it (the meter then does not name it again), or says what is still running when the
+seconds pass (100 by default) or the run's deadline does.
 
 ## Undo
 
@@ -117,7 +149,9 @@ claude-freehand mcp call <server> <tool> '{…}' # one call
 ## The run log
 
 Each run writes what it did to `~/.local/state/claude-freehand/runs/<session id>/`, kept 30 days, for checking that
-each piece works and for looking back at a run. The prompt tells the model where it is.
+each piece works and for looking back at a run. The prompt tells the model where it is, and that the folders beside
+it are the logs of earlier runs and of its own workers. What a run learned is then in files a later run or the run
+that started it can search, rather than in a context someone has to inherit.
 
 | File | Holds |
 |---|---|
@@ -127,7 +161,27 @@ each piece works and for looking back at a run. The prompt tells the model where
 | `meter.log` | Each meter line, or its error |
 | `commands.log` | Each command: its seconds, exit code, output size and first 500 characters |
 | `handoffs.log` | Each handoff: the old and new session ids and the message |
-| `summary.json` | Written when the launcher ends: per session turns, tokens, context and minutes; the commands' totals; the exit |
+| `transcript.jsonl` | A link to the conversation as Claude Code records it, set by the meter at the first command; after a handoff, the new session's (`summary.json` names all of them) |
+| `problems.jsonl` | What the run reported with `claude-freehand --report` |
+| `done.jsonl` | Each run of the `--done` check: the command and its exit |
+| `summary.json` | Written when the launcher ends: per session turns, tokens, context and minutes; the commands' totals (jobs left running among them); the exit; the deadline, the workers (brief, forked or not, log, still running or not, cost) and `cost_usd`, the whole run's; `refused`, the reasons of the commands the permission check refused; `problems`; `done`, the check's exits and whether it passed; `deadline_left_min`, the minutes left before the deadline when the run ended (below 0 once it had passed); `resumed_with_time_left_min`, the minutes that were left when the session was resumed for them. When the run ends, the launcher says on stderr how many were refused or reported, and whether the check still failed |
+
+`launch.json` of a worker names its parent: its session, log and run folder. A fork (`--resume <session>
+--fork-session`) is a session of its own under the run's id. Its transcript begins with a copy of the conversation it
+was forked from, and that copy keeps its original times. The launcher sets `CLAUDE_FREEHAND_FORKED_AT`, and the meter
+and `summary.json` count only what the fork records from then on, so the copied turns are not counted twice. The run folder (`$TMPDIR/claude-freehand.*`)
+holds what the meter and the launcher read while the run goes on: `children.jsonl` (its workers, each with the id
+and start time of its launcher), `spent/` (what each session has cost so far, for the run that started this one),
+`jobs.jsonl`, and `ended` once the launcher has exited.
+
+## Stopping a run
+
+A run stopped by a signal (Ctrl-C, `kill` to the launcher) stops its claude, which stops the commands still running,
+then sends TERM to its workers and to the jobs its commands left running; each worker does the same for its own. A
+headless run's claude runs in the background of the launcher, so the launcher acts on the signal at once; an
+interactive one keeps the terminal, and the launcher acts once it has ended. A run that ends by itself leaves its
+workers and jobs to finish, as a command's job goes on after the command. A process is known by its id and start
+time, so one whose id another program has since taken is never stopped.
 
 Each run also starts from its own read-only copy of `share/`, in a folder of `$TMPDIR` apart from the run's own, so
 updating `claude-freehand` does not change the hooks of a session that is running, and the model is not told to

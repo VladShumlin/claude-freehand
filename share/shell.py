@@ -4,7 +4,9 @@ tools. The model gives a command and the seconds it may take (1 to 86400, 120 wh
 folder the session started in, with empty standard input and without the variables CLAUDE_FREEHAND_HIDE_ENV names
 (kept apart for `claude-freehand mcp`), and the result is its output with standard error, then its exit code. `view`
 attaches image files to the result. With the run log on, each command also gets a line in commands.log: its seconds,
-exit code and output size.
+exit code and output size. A command that returns with something of its own still running (a job, ended with `&`) is
+recorded in the run folder's jobs.jsonl, so the meter can say when it ends. Stopped itself, the shell stops the
+commands still running.
 
   shell.py <folder>
 """
@@ -21,6 +23,9 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import family  # noqa: E402
 
 DEFAULT_S, MAX_S = 120, 86400
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -43,6 +48,7 @@ TOOL = {
 }
 
 write_lock = threading.Lock()
+running: set = set()                  # the process groups of commands not yet returned, stopped with the shell
 # A claude started from bash signs in with these, so they stay.
 SIGN_IN = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
 
@@ -80,12 +86,18 @@ def send(message: dict) -> None:
         sys.stdout.flush()
 
 
-def run(folder: str, command: str, timeout_s: int, env: dict) -> tuple:
+def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True) -> tuple:
+    """Output, then the exit code, or None when the command was stopped at its time limit; and whether something it
+    started goes on after it returned (a job)."""
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(argv(command, env), cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        running.add(proc.pid)
+        job = False
         try:
             code = str(proc.wait(timeout=timeout_s))
+            run_dir = env.get("CLAUDE_FREEHAND_RUN_DIR")
+            job = bool(run_dir) and os.path.isdir(run_dir) and family.left_running(run_dir, proc.pid, command)
         except subprocess.TimeoutExpired:
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
@@ -95,10 +107,17 @@ def run(folder: str, command: str, timeout_s: int, env: dict) -> tuple:
                 except (ProcessLookupError, subprocess.TimeoutExpired):
                     continue
             code = None
+        finally:
+            running.discard(proc.pid)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
-    end = f"[exit {code}]" if code is not None else f"[stopped after {timeout_s} s]"
-    return text + ("" if not text or text.endswith("\n") else "\n") + end, code
+    if code is not None:
+        end = f"[exit {code}]"
+    elif given:
+        end = f"[stopped after {timeout_s} s]"
+    else:   # the model may not know the limit was one it could have set
+        end = f"[stopped after {timeout_s} s, the limit when timeout_s is left out; it can be up to {MAX_S}]"
+    return text + ("" if not text or text.endswith("\n") else "\n") + end, code, job
 
 
 def log(entry: dict) -> None:
@@ -135,15 +154,17 @@ def images(folder: str, paths: list) -> tuple:
 
 def call(folder: str, request: dict, env: dict) -> None:
     args = (request.get("params") or {}).get("arguments") or {}
+    given = bool(args.get("timeout_s"))
     try:
         timeout_s = min(max(int(args.get("timeout_s") or DEFAULT_S), 1), MAX_S)
     except (TypeError, ValueError):
-        timeout_s = DEFAULT_S
+        timeout_s, given = DEFAULT_S, False
     command, started = str(args.get("command") or ""), time.monotonic()
     try:
-        text, code = run(folder, command, timeout_s, env)
+        text, code, job = run(folder, command, timeout_s, env, given)
         log({"seconds": round(time.monotonic() - started, 1), "exit": None if code is None else int(code),
-             "out_chars": len(text), "timeout_s": timeout_s, "command": command[:500]})
+             "out_chars": len(text), "timeout_s": timeout_s, **({"left_running": True} if job else {}),
+             "command": command[:500]})
         blocks, notes = images(folder, args.get("view") or [])
         content, failed = [{"type": "text", "text": "\n".join([text, *notes])}, *blocks], False
     except Exception as exc:                               # an answer for every call, or the session waits on it
@@ -151,9 +172,20 @@ def call(folder: str, request: dict, env: dict) -> None:
     send({"jsonrpc": "2.0", "id": request["id"], "result": {"content": content, "isError": failed}})
 
 
+def stopped(*_) -> None:
+    """Claude Code stops the shell when its session ends or is stopped: the commands still running go with it, and
+    the file of hidden values too (atexit)."""
+    for pgid in list(running):
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except OSError:
+            pass
+    sys.exit(0)
+
+
 def main() -> None:
     folder = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))       # so the file of hidden values goes too
+    signal.signal(signal.SIGTERM, stopped)
     env = command_env()
     for line in sys.stdin:
         try:

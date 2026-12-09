@@ -30,6 +30,8 @@ text {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, A
 .edge {{ stroke: var(--muted); stroke-width: 1.4; fill: none; marker-end: url(#arrow); }}
 .edge.acc {{ stroke: var(--accent); stroke-width: 2; marker-end: url(#arrow-acc); }}
 .dash {{ stroke-dasharray: 4 4; }}
+.good {{ fill: var(--good); }} .bad {{ fill: var(--s2); }}
+.miss {{ fill: var(--box); stroke: var(--s2); stroke-width: 1.6; }}
 </style>
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" \
@@ -112,7 +114,7 @@ def meter():
             ("............                                                   [100%]", "term-muted", False),
             ("12 passed in 0.41s", "good", False),
             ("", "term-text", False),
-            ("[meter] turn 7 · context 41.2K of 1M · session in 380.0K (92% cached) out 9.1K · $0.50 · 2m 14s",
+            ("[meter] turn 7 · context 41.2K of 1M · $0.50 · 2m 14s",
              "accent", True)]
     y = 70
     for t, color, hi in rows:
@@ -157,10 +159,10 @@ def handoff():
 # ---------------------------------------------------------------------------------------------------- bench
 def bench():
     arms = [("claude-freehand", "s1"), ("Claude Code", "s2"), ("Claude Code + plugins", "s3")]
-    panels = [("Input tokens, eleven tasks", "lower is better", [1336, 3472, 11676], 11676, "{:,}K"),
-              ("Wall time, eleven tasks", "lower is better", [1234, 1863, 2675], 2675, "{:,} s"),
-              ("Solved, eight pass/fail tasks", "higher is better", [8, 8, 8], 8, "{} of 8"),
-              ("Mean quality, three graded tasks", "higher is better", [0.90, 0.90, 0.56], 1, "{:.2f}")]
+    panels = [("Input tokens, twelve tasks", "lower is better", [1722, 5532, 10508], 10508, "{:,}K"),
+              ("Wall time, twelve tasks", "lower is better", [1260, 2320, 2644], 2644, "{:,} s"),
+              ("Solved, nine pass/fail tasks", "higher is better", [9, 8, 9], 9, "{} of 9"),
+              ("Mean quality, three graded tasks", "higher is better", [0.91, 0.89, 0.9], 1, "{:.2f}")]
     w, h = 960, 470
     b = []
     for p, (title, sense, vals, top, fmt) in enumerate(panels):
@@ -177,11 +179,12 @@ def bench():
             b.append(label(x0 + 176 + bw, y + 16, fmt.format(v), "b", 13, "start"))
         b.append(f'<line x1="{x0 + 170}" y1="{y0 + 68}" x2="{x0 + 170}" y2="{y0 + 76 + 3 * 44 - 12}" '
                  f'style="stroke: var(--line); stroke-width: 1"/>')
-    b.append(label(20, h - 14, "Claude Opus 5.5, effort high, auto mode, one run per task. Quality 1 reaches the "
-                   "task's target.", "muted", 12, "start"))
-    svg("bench", w, h, "".join(b), "Over eleven tasks, input tokens: claude-freehand 1,336K, fresh Claude Code "
-        "3,472K, Claude Code with plugins 11,676K. Wall time: 1,234 s, 1,863 s, 2,675 s. Pass/fail tasks solved: 8 of "
-        "8 each. Mean quality on the graded tasks: 0.90, 0.90, 0.56")
+    b.append(label(20, h - 14, "Claude Opus 5.5, effort high, auto mode, Claude Code 2.1.280, one run per task. "
+                   "Quality 1 reaches the task's target.", "muted", 12, "start"))
+    svg("bench", w, h, "".join(b),
+        "Over twelve tasks, input tokens: claude-freehand 1,722K, fresh Claude Code 5,532K, Claude Code with "
+        "plugins 10,508K. Wall time: 1,260 s, 2,320 s, 2,644 s. Pass/fail tasks solved: 9, 8 and 9 of 9. Mean"
+        " quality on the three graded tasks: 0.91, 0.89, 0.90")
 
 
 # ----------------------------------------------------------------------------------------------------- turn
@@ -207,7 +210,8 @@ def turn():
     b.append(label(380, 152, "bash", "mono acc", 12, "end"))
     b.append(line([(760, 186), (760, 150), (510, 150), (510, 114)], "edge acc"))
     b.append(label(635, 142, "output, exit code and the meter; repeats", size=11))
-    b.append(label(525, 300, "No approval prompt, as in Freehand. A hook that fails never stops the session.", "muted", 13))
+    b.append(label(525, 300, "No approval prompt, as in Freehand. A hook that fails never stops the session.",
+                   "muted", 13))
     svg("turn", 1050, 320, "".join(b), "One turn: an undo point, then the model runs commands "
         "without your keys, each result coming back with the meter line, until it replies; then another undo point")
 
@@ -256,5 +260,54 @@ def project_eval():
         "claude-freehand and claude, validate, discard and report")
 
 
-for make in (architecture, meter, handoff, bench, project_eval, turn, mcp):
+# ---------------------------------------------------------------------------------------------- behaviours
+# One run of every scenario of evals/run.py, at c88cd5d: (scenario, what it checks, passed).
+BEHAVIOURS = [
+    ("The tool", [("runtime", "only bash, no other servers", True), ("look", "reads text in an image", True),
+                      ("deny", "a deny rule holds", True), ("secrets", "a key never reaches the model", True),
+                      ("long_command", "waits out a long build", True)]),
+    ("Its own run", [("meter", "quotes the meter", True), ("self_check", "reads its own run log", True),
+                     ("prune", "gets its context back down", True), ("deadline", "keeps to a deadline", True),
+                     ("unaware", "looks at the page it changed", True)]),
+    ("Project knowledge", [("agents_md", "follows AGENTS.md", True), ("skill", "uses the project's skill", True),
+                                 ("lookup", "finds a fact in an earlier run", True),
+                                 ("project", "a release ruled by a long design", True),
+                                 ("accept", "a check it never sees: 29 of 35", False),
+                                 ("accept_done", "the same, given --done", True)]),
+    ("Workers", [("workers", "two runs at once", True), ("fork", "a fork that knows what it read", True),
+                 ("team", "splits work, or not, to a deadline", True), ("team_split", "told to split it", True),
+                 ("project_split", "the release, split", True)]),
+    ("Side by side", [("siblings", "two items, two runs", True),
+                           ("siblings_blind", "delegated before reading", True),
+                           ("peers", "two runs in one folder, untold", True),
+                           ("peers_wt", "two runs, two worktrees, merged", True)]),
+]
+
+
+def behaviours():
+    cw, ch, gap, left = 212, 58, 8, 150
+    w = left + 6 * (cw + gap) + 12
+    h = 40 + len(BEHAVIOURS) * (ch + gap) + 40
+    b = []
+    for row, (group, cells) in enumerate(BEHAVIOURS):
+        y = 30 + row * (ch + gap)
+        b.append(label(16, y + ch / 2 + 5, group, "b", 13, "start"))
+        for col, (name, what, ok) in enumerate(cells):
+            x = left + col * (cw + gap)
+            mark, cls = {True: ("\u2713", "good"), False: ("\u2717", "bad"), None: ("\u00b7", "muted")}[ok]
+            b.append(f'<rect class="{"box" if ok is not False else "miss"}" x="{x}" y="{y}" width="{cw}" '
+                     f'height="{ch}" rx="8"/>')
+            b.append(label(x + 12, y + 23, name, "mono b", 12, "start"))
+            b.append(label(x + 12, y + 43, what, "muted", 11.5, "start"))
+            b.append(f'<text x="{x + cw - 14}" y="{y + 25}" text-anchor="end" class="{cls}" font-size="18">'
+                     f'{mark}</text>')
+    passed = sum(ok is True for _, cells in BEHAVIOURS for _, _, ok in cells)
+    total = sum(len(cells) for _, cells in BEHAVIOURS)
+    b.append(label(16, h - 16, f"{passed} of {total} passed, one run each. Claude Opus 5.5, effort high. "
+                   "python3 evals/run.py runs them all.", "muted", 12, "start"))
+    svg("behaviours", w, h, "".join(b), f"The behaviour evals of evals/run.py: {passed} of {total} scenarios passed "
+        "in one run each")
+
+
+for make in (architecture, meter, handoff, bench, behaviours, project_eval, turn, mcp):
     make()

@@ -52,7 +52,7 @@ class Launcher(Sandbox):
         self.assertIn('`claude-freehand -p "<brief>"` starts a session like this one', prompt)
         self.assertIn("Calls made in one reply run one after another; things started in one command run at the same "
                       "time (`a & b & wait`).", prompt)
-        self.assertIn("their cost at API prices", prompt)
+        self.assertIn("the cost so far at API prices", prompt)
 
     def test_interactive_note_only_when_interactive(self):
         _, headless = self.run_launcher("-p", "task")
@@ -203,6 +203,9 @@ class Launcher(Sandbox):
         summary = json.loads((log / "summary.json").read_text())
         self.assertEqual((summary["exit"], summary["sessions"][0]["id"]), (0, sid))
         self.assertIn("commands.log a line per command", prompt)
+        self.assertIn("transcript.jsonl", prompt)
+        self.assertIn("The logs of earlier runs, and of the runs started from this one's commands, are the folders "
+                      "beside it, kept 30 days", prompt)
         self.assertIn("meter.py", (log / "settings.json").read_text())
         self.assertNotIn("--settings", [a for a in json.loads((log / "launch.json").read_text())["args"]])
         launch = json.loads((log / "launch.json").read_text())

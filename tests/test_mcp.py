@@ -1,10 +1,8 @@
 import json
 import os
-import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -191,7 +189,8 @@ class Connectors(Servers):
         code = "import sys, pathlib, mcp; print(mcp.note(mcp.servers(pathlib.Path(sys.argv[1])), 'cf mcp'))"
         text = subprocess.run(["python3", "-c", code, str(self.project)], cwd=ROOT / "share", env=self.env,
                               capture_output=True, text=True).stdout
-        self.assertIn("- claude.ai Wiki (claude.ai connector", text)
+        self.assertIn("- claude.ai connectors, whose tools are listed by name only (a wrong argument comes back as the "
+                      "server's validation error): claude.ai Wiki\n", text)
         self.assertNotIn("claude.ai Mail", text)
         self.assertIn("- mine\n", text)
 

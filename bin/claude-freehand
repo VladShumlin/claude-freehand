@@ -6,6 +6,11 @@
 #   claude-freehand mcp list|tools|call    Claude Code's MCP servers, from the shell
 #   claude-freehand undo [--list]          put back the files the last turn changed here
 #   claude-freehand -c                     continue the last session here
+#   claude-freehand --wait [seconds]       from a run's commands: until one of its workers or jobs ends (default 100)
+#   claude-freehand --deadline 11:00 ...   a time the meter counts down to (or --max-minutes 30); not enforced
+#   claude-freehand --done "<command>" -p  when the task ends, runs the command; a failure goes back to the session
+#   claude-freehand --report "<text>"      from a run's commands: a problem for the person, in the run's log
+#   claude-freehand --history <words>      the messages of earlier sessions in this repository holding all the words
 #
 # Every argument goes to claude; yours replace the defaults (--model, --effort, --permission-mode). Opus or
 # stronger only: in the Freehand paper, weaker models did better with a traditional harness.
@@ -27,18 +32,44 @@ fi
 if [ "${1-}" = undo ]; then
   exec python3 "$root/share/snapshot.py" "$@"
 fi
+if [ "${1-}" = --report ]; then
+  if [ -z "${CLAUDE_FREEHAND_LOG_DIR-}" ]; then
+    echo "claude-freehand --report: it writes to a run's log, so it runs from that run's commands" >&2
+    exit 2
+  fi
+  shift
+  python3 -c 'import json,sys,time;open(sys.argv[1],"a").write(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+"problem":" ".join(sys.argv[2:])})+"\n")' "$CLAUDE_FREEHAND_LOG_DIR/problems.jsonl" "$@"
+  echo "recorded in $CLAUDE_FREEHAND_LOG_DIR/problems.jsonl; the run's summary lists it"
+  exit 0
+fi
+if [ "${1-}" = --history ]; then
+  shift
+  exec python3 "$root/share/history.py" "$PWD" "$@"
+fi
+if [ "${1-}" = --wait ]; then
+  if [ -z "${CLAUDE_FREEHAND_RUN_DIR-}" ]; then
+    echo "claude-freehand --wait: it waits for a run's workers and jobs, so it runs from that run's commands" >&2
+    exit 2
+  fi
+  exec python3 "$root/share/family.py" wait "$CLAUDE_FREEHAND_RUN_DIR" "${2-100}"
+fi
 
-print=0; model=""; effort=0; mode=0; pmode=""; resumed=0; prev=""
+print=0; model=""; effort=0; level=""; mode=0; pmode=""; resumed=0; forked=0; named=0; prev=""
 for a in "$@"; do
   [ "$prev" = --model ] && model="$a"
+  [ "$prev" = --effort ] && level="$a"
   [ "$prev" = --permission-mode ] && pmode="$a"
   prev="$a"
   case "$a" in
     -p|--print) print=1 ;;
-    -c|--continue|-r|--resume|--resume=*|--session-id|--session-id=*|--fork-session) resumed=1 ;;
+    -c|--continue|-r|--resume|--resume=*) resumed=1 ;;
+    --session-id|--session-id=*) resumed=1; named=1 ;;
+    --fork-session) forked=1 ;;
     --model=*) model="${a#--model=}" ;;
     --tools|--tools=*) echo "claude-freehand: its one tool is bash; run claude for Claude Code's own." >&2; exit 2 ;;
-    --effort|--effort=*) effort=1 ;;
+    --effort) effort=1 ;;
+    --effort=*) effort=1; level="${a#--effort=}" ;;
     --permission-mode) mode=1 ;;
     --permission-mode=*) mode=1; pmode="${a#--permission-mode=}" ;;
     --dangerously-skip-permissions) mode=1; pmode=bypassPermissions ;;
@@ -54,19 +85,64 @@ if [ -n "$model" ] && weak "$model"; then
 fi
 
 # Claude Code reads only the last --settings it is given, so yours join the launcher's in one file. --max-budget-usd is
-# the whole run's: each session after a handoff gets what is left of it.
-given=(); args=(); want=""; cap=""
+# the whole run's: each session after a handoff gets what is left of it. --deadline and --max-minutes are the
+# launcher's own: a time the meter counts down to, for every session of the run and the runs started from it.
+given=(); args=(); want=""; cap=""; due=""; done_cmd=""; done_tries=3
 for a in "$@"; do
-  case "$want" in settings) given+=("$a"); want=""; continue ;; budget) cap="$a"; want=""; continue ;; esac
+  case "$want" in
+    done) done_cmd="$a"; want=""; continue ;;
+    tries) done_tries="$a"; want=""; continue ;;
+    settings) given+=("$a"); want=""; continue ;;
+    budget) cap="$a"; want=""; continue ;;
+    deadline) due="$a"; want=""; continue ;;
+    minutes) due="+$a"; want=""; continue ;;
+  esac
   case "$a" in
     --settings) want=settings ;;
     --settings=*) given+=("${a#--settings=}") ;;
     --max-budget-usd) want=budget ;;
     --max-budget-usd=*) cap="${a#--max-budget-usd=}" ;;
+    --deadline) want=deadline ;;
+    --deadline=*) due="${a#--deadline=}" ;;
+    --max-minutes) want=minutes ;;
+    --max-minutes=*) due="+${a#--max-minutes=}" ;;
+    --done) want=done ;;
+    --done=*) done_cmd="${a#--done=}" ;;
+    --done-tries) want=tries ;;
+    --done-tries=*) done_tries="${a#--done-tries=}" ;;
     *) args+=("$a") ;;
   esac
 done
 set -- ${args[@]+"${args[@]}"}
+# --done: the check the person runs on finished work. The session hears of it in its task, not in the system prompt,
+# so that its workers' prompts stay the same as its own (a fork reads the prompt cache).
+if [ -n "$done_cmd" ]; then
+  if [ "$print" = 0 ]; then
+    echo "claude-freehand: --done runs when a -p task ends; give the task with -p." >&2
+    exit 2
+  fi
+  case "$done_tries" in ''|*[!0-9]*) echo "claude-freehand: --done-tries takes a number." >&2; exit 2 ;; esac
+  note=$'\n\n'"When this task ends, the framework runs \`$done_cmd\` in $PWD. If it fails, its exit code and the "
+  note+="last lines of its output come back to you as the next message, at most $done_tries times."
+  new=(); after=0; told=0
+  for a in "$@"; do
+    if [ "$after" = 1 ] && [ "$told" = 0 ] && [ "${a#-}" = "$a" ]; then a="$a$note"; told=1; fi
+    after=0; case "$a" in -p|--print) after=1 ;; esac
+    new+=("$a")
+  done
+  set -- "${new[@]}"
+fi
+# A run started from another's commands inherits its deadline, unless its own is earlier.
+deadline="$(python3 "$root/share/family.py" deadline "$due")" || exit 2
+if [ -n "$deadline" ]; then export CLAUDE_FREEHAND_DEADLINE="${deadline%%$'\t'*}"; fi
+
+# Started from the commands of another run, this run is its worker: it registers there once its own folders exist.
+parent_run="${CLAUDE_FREEHAND_RUN_DIR-}" parent_session="${CLAUDE_FREEHAND_SESSION-}"
+parent_log="${CLAUDE_FREEHAND_LOG_DIR-}"
+unset CLAUDE_FREEHAND_LOG_DIR       # the parent's: this run's commands log to its own, or nowhere with the log off
+# The run that started this one, for the meter: a run in a family hears of commits on the other branches.
+if [ -n "$parent_run" ]; then export CLAUDE_FREEHAND_PARENT_RUN_DIR="$parent_run"; else
+  unset CLAUDE_FREEHAND_PARENT_RUN_DIR; fi
 
 run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
 tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
@@ -76,32 +152,69 @@ tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
 find "$tmp" -maxdepth 1 \( -name 'claude-freehand.*' -o -name 'claude-freehand-share.*' \) -mtime +30 \
   -exec sh -c 'chmod -R u+w "$@"; rm -rf "$@"' sh {} + 2> /dev/null || true
 run_dir="$(mktemp -d "$tmp/claude-freehand.XXXXXX")"
+date +%s > "$run_dir/started"
+git rev-parse -q --verify HEAD > "$run_dir/start-head" 2> /dev/null || rm -f "$run_dir/start-head"
 share="$(mktemp -d "$tmp/claude-freehand-share.XXXXXX")"
 cp -R "$root/share/." "$share"
 python3 "$share/context.py" settings ${given[@]+"${given[@]}"} > "$share/settings.json"
 chmod -R a-w "$share"
 log=""; finished=""
 launcher=claude-freehand; command -v claude-freehand > /dev/null || launcher="$root/bin/claude-freehand"
-# summary.json when the launcher ends, also when it is stopped by a signal
-trap '[ -z "$log" ] || python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true' EXIT
+# summary.json when the launcher ends, also when it is stopped by a signal; then `ended`, which a parent run reads
+trap '[ -z "$log" ] || python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true
+[ -z "$log" ] || python3 "$share/summary.py" tell "$log" || true
+touch "$run_dir/ended" 2> /dev/null || true' EXIT
+# Stopped by a signal, the run stops what it started: its claude, and the workers and jobs its commands left running.
+# A run that ends by itself leaves them, as a command's job goes on after the command.
+child=""
+on_signal() {
+  trap - TERM INT HUP
+  if [ -n "$child" ]; then
+    kill -TERM "$child" 2> /dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$child" 2> /dev/null || break; sleep 0.5; done
+    kill -KILL "$child" 2> /dev/null || true
+  fi
+  python3 "$share/family.py" stop "$run_dir" > /dev/null 2>&1 || true
+  exit "$1"
+}
+trap 'on_signal 143' TERM
+trap 'on_signal 130' INT
+trap 'on_signal 129' HUP
 export CLAUDE_FREEHAND_BIN="$root/bin/claude-freehand"
 
 prompt="$(cat "$share/prompt.md")"
-prompt+=$'\n\n'"Today: $(date +%F). Platform: $(uname -s) $(uname -m)."
-
-# What bash can reach is described, never prescribed, and only when it is there.
-extra="$(python3 "$share/context.py" prompt 2>/dev/null || true)"
-[ -n "$extra" ] && prompt+=$'\n\n'"$extra"
-prompt+=$'\n\n'"\`$launcher -p \"<brief>\"\` starts a session like this one that works until its task is done and "
-prompt+="prints its last reply. Several can run at once, each in its own git worktree when they change files."
-# A resumed session is the one -c, --resume or --session-id names, found before claude starts.
+# Claude Code saves a tool's output over this many tokens to a file and gives the model its path instead.
+export MAX_MCP_OUTPUT_TOKENS="${MAX_MCP_OUTPUT_TOKENS:-25000}"
+prompt="${prompt//@OUTPUT_CAP@/$MAX_MCP_OUTPUT_TOKENS}"
+cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || true)"
+prompt+=$'\n\n'"Today: $(date +%F). Platform: $(uname -s) $(uname -m)${cores:+, $cores cores}."
+# The runtime first, then what the person keeps (instructions, skills, servers), which can be long.
+prompt+=$'\n\n'"\`$launcher -p \"<brief>\"\` starts a session like this one, whose context begins with the "
+prompt+="brief alone, that works until its task is done and prints its last reply. Several can run at once, each in "
+prompt+="its own git worktree when they change files. Such a run has this run's model, or with --model a weaker "
+prompt+="one, never a stronger; and its deadline, if there is one; the meter counts it as a worker, with what it "
+prompt+="costs; and it is stopped when this run is stopped. The meter names each change since this run started, by "
+prompt+="another claude-freehand run in this repository or in a commit on another branch, to a file this run has "
+prompt+="changed or to one that a file it changed names; and another run working in this same folder. Given "
+prompt+="\`--resume \$CLAUDE_FREEHAND_SESSION --fork-session\` before -p, it starts from a copy of this "
+prompt+="conversation as it stands: it has what this one has read, and that part is read from the prompt cache. "
+prompt+="The meter line comes only when a command returns, so a command that sleeps learns nothing until it ends; "
+prompt+="\`$launcher --wait [seconds]\` returns as soon as one of this run's workers or jobs ends, saying which, or "
+prompt+="when the seconds pass (100 by default) or the deadline does."
+# A resumed session is the one -c, --resume or --session-id names, found before claude starts. A fork
+# (--fork-session) is a new session holding a copy of the one it resumes: it is this run's own, under the run's id
+# unless --session-id names it.
+[ "$forked" = 1 ] && [ "$named" = 0 ] && resumed=0
+unset CLAUDE_FREEHAND_FORKED_AT
+[ "$forked" = 1 ] && export CLAUDE_FREEHAND_FORKED_AT="$(date +%s)"
 session="$run_id"
 if [ "$resumed" = 1 ]; then
   session="$(python3 - "$PWD" "$@" <<'PY'
 import glob, os, re, sys
 cwd, args = sys.argv[1], sys.argv[2:]
+flags = ("--session-id",) if "--fork-session" in args else ("--resume", "-r", "--session-id")
 for i, a in enumerate(args):
-    for flag in ("--resume", "-r", "--session-id"):
+    for flag in flags:
         if a.startswith(flag + "="):
             sys.exit(print(a.split("=", 1)[1]))
         if a == flag and i + 1 < len(args) and not args[i + 1].startswith("-"):
@@ -120,7 +233,8 @@ fi
 export CLAUDE_FREEHAND_SESSION="$session" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
   CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
 prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
-prompt+="one JSON object per line. "
+prompt+="one JSON object per line. \`$launcher --history <words>\` prints, newest first, the messages of the "
+prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line. "
 prompt+="To go on with a smaller context, write the message you want to start from to "
 prompt+="\$CLAUDE_FREEHAND_RUN_DIR/handoff and end your turn: the framework starts a new session with this same "
 prompt+="prompt, whose conversation is that message alone. The old session's file stays where it is."
@@ -132,8 +246,15 @@ if [ "${CLAUDE_FREEHAND_LOG:-1}" != 0 ]; then
   mkdir -p "$log"
   export CLAUDE_FREEHAND_LOG_DIR="$log"
   files="prompt.txt is what you were given at the start, meter.log has the meter's lines, commands.log a line per "
-  files+="command with its seconds, exit code and output size"
-  prompt+=$'\n\n'"This run's log is in \$CLAUDE_FREEHAND_LOG_DIR: $files."
+  files+="command with its seconds, exit code and output size, and transcript.jsonl, from the first command on, the "
+  files+="conversation as Claude Code records it"
+  prompt+=$'\n\n'"This run's log is in \$CLAUDE_FREEHAND_LOG_DIR: $files. The logs of earlier runs, and of the runs "
+  prompt+="started from this one's commands, are the folders beside it, kept 30 days; each has launch.json, where it "
+  prompt+="ran and what it was given, and summary.json once it has ended."
+  if [ "$print" = 1 ]; then
+    prompt+=" \`$launcher --report \"<text>\"\` records a problem for the person in this run's log, such as a "
+    prompt+="missing file, a refused command or a tool that fails; the run's summary lists it."
+  fi
 fi
 # Keys stay out of what commands print, as Freehand's shell_environment_policy does (on here by default).
 export CLAUDE_FREEHAND_HIDE_ENV="${CLAUDE_FREEHAND_HIDE_ENV-*KEY*:*SECRET*:*TOKEN*}"
@@ -151,16 +272,54 @@ if [ "$CLAUDE_FREEHAND_PROGRESS" = 1 ]; then
   prompt+=$'\n\n'"The person sees your commands and what you write, not your thinking. When they have heard nothing "
   prompt+="from you for a while, the meter line says so."
 fi
+# What bash can reach is described, never prescribed, and only when it is there.
+extra="$(python3 "$share/context.py" prompt 2>/dev/null || true)"
+[ -n "$extra" ] && prompt+=$'\n\n'"$extra"
+# A run started from another's commands runs its model unless given one: a fork on another model would read nothing
+# of the conversation it copies from the prompt cache. Otherwise user settings are left out, so the model chosen
+# there is passed on.
+if [ -z "$model" ]; then
+  if [ -n "$parent_run" ] && [ -n "${CLAUDE_FREEHAND_MODEL-}" ]; then
+    m="$CLAUDE_FREEHAND_MODEL"
+  else
+    m="$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
+.get("model",""))' 2>/dev/null || true)"
+    if [ -z "$m" ] || weak "$m"; then m=opus; fi
+  fi
+fi
+# Nor may it run a stronger one: a run's workers go down from its model, never up (Opus, then Fable or Mythos).
+rank() { case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in *fable*|*mythos*) echo 2 ;; *opus*) echo 1 ;;
+  *) echo 0 ;; esac; }
+if [ -n "$parent_run" ] && [ -n "$model" ] && [ -n "${CLAUDE_FREEHAND_MODEL-}" ] \
+  && [ "$(rank "$model")" -gt "$(rank "$CLAUDE_FREEHAND_MODEL")" ] && [ "$(rank "$CLAUDE_FREEHAND_MODEL")" -gt 0 ]; then
+  echo "claude-freehand: this run's model is $CLAUDE_FREEHAND_MODEL; a run started from its commands runs that" \
+    "model or a weaker one, not $model." >&2
+  exit 2
+fi
+export CLAUDE_FREEHAND_MODEL="${model:-$m}"
+# Last, so that runs with other deadlines read the rest of the prompt from the cache.
+if [ -n "$deadline" ]; then
+  prompt+=$'\n\n'"This run has a deadline: ${deadline#*$'\t'}. The meter shows the time left. Nothing stops the run "
+  prompt+="when it passes."
+  if [[ ",${CLAUDE_FREEHAND_DROP-}," != *,time-left,* ]]; then
+    prompt+=" When a headless run that no other run started ends a session with more than two minutes and a tenth "
+    prompt+="of its time left, the framework resumes that session once with the time left; its next reply without a "
+    prompt+="tool call ends the run."
+  fi
+fi
+
+# For evals: CLAUDE_FREEHAND_DROP names paragraphs or sentences of this prompt to leave out (share/drop.py lists them).
+[ -n "${CLAUDE_FREEHAND_DROP-}" ] && prompt="$(printf '%s' "$prompt" | python3 "$share/drop.py")"
 
 defaults=()
-# User settings are left out, so the model chosen there is passed on.
-if [ -z "$model" ]; then
-  m="$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
-.get("model",""))' 2>/dev/null || true)"
-  if [ -z "$m" ] || weak "$m"; then m=opus; fi
-  defaults+=(--model "$m")
+[ -z "$model" ] && defaults+=(--model "$m")
+# A run started from another's commands runs its effort unless given one, as it runs its model; otherwise high.
+if [ "$effort" = 0 ]; then
+  level=high
+  [ -n "$parent_run" ] && [ -n "${CLAUDE_FREEHAND_EFFORT-}" ] && level="$CLAUDE_FREEHAND_EFFORT"
+  defaults+=(--effort "$level")
 fi
-[ "$effort" = 0 ] && defaults+=(--effort high)
+export CLAUDE_FREEHAND_EFFORT="$level"
 # No approval prompts, as in Freehand: commands run as you would run them. --permission-mode auto or manual checks them.
 # A run started from a session's commands keeps that session's mode.
 if [ "$mode" = 0 ]; then
@@ -178,6 +337,7 @@ if [ -n "$log" ]; then
   # the settings without the values of their env, which may hold keys
   python3 -c 'import json,sys;s=json.load(open(sys.argv[1]));s.get("env") and s.update(env={k:"…" for k in s["env"]})
 print(json.dumps(s,indent=1))' "$share/settings.json" > "$log/settings.json"
+  CF_PARENT="$parent_run" CF_PARENT_SESSION="$parent_session" CF_PARENT_LOG="$parent_log" \
   python3 - "$log/launch.json" "$PWD" "$session" "$run_dir" "$share" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
 import json, os, sys, time
 path, cwd, session, run_dir, share = sys.argv[1:6]
@@ -185,9 +345,16 @@ rest = sys.argv[6:]
 cut = rest.index("--")
 env = {k: v for k, v in os.environ.items() if k.startswith(("CLAUDE_CODE_DISABLE_", "DISABLE_AUTO_COMPACT",
                                                             "CLAUDE_FREEHAND_"))}
-json.dump({"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": session, "run_dir": run_dir,
-           "share": share, "defaults": rest[:cut], "args": rest[cut + 1:], "env": env}, open(path, "w"), indent=1)
+out = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cwd": cwd, "session_id": session, "run_dir": run_dir,
+       "share": share, "defaults": rest[:cut], "args": rest[cut + 1:], "env": env}
+if os.path.isdir(os.environ.get("CF_PARENT") or "/nonexistent"):
+    out["parent"] = {"session": os.environ.get("CF_PARENT_SESSION") or None,
+                     "log": os.environ.get("CF_PARENT_LOG") or None, "run_dir": os.environ["CF_PARENT"]}
+json.dump(out, open(path, "w"), indent=1)
 PY
+fi
+if [ -n "$parent_run" ] && [ -d "$parent_run" ]; then
+  python3 "$share/family.py" register "$parent_run" "$run_dir" "$session" "$log" "$PWD" $$ 2> /dev/null || true
 fi
 # One tool, share/shell.py's bash, in place of Claude Code's own.
 shell="$(python3 -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":"python3",
@@ -214,31 +381,89 @@ for a in "$@"; do
   case "$many" in *" $a "*) want=many ;; esac
 done
 
+# Headless, claude runs in the background and the launcher waits for it, so a signal reaches the launcher at once
+# (bash runs a trap only after a foreground command ends). Interactive, it needs the terminal: in the foreground.
+start() {
+  if [ "$print" = 1 ]; then
+    claude "$@" <&0 &
+    child=$!
+    local code=0
+    wait "$child" || code=$?
+    child=""                          # an id that has ended may be another program's by the next signal
+    return "$code"
+  else
+    claude "$@"
+  fi
+}
+
 status=0; budget=(); ids=("$session")
 [ -z "$cap" ] || budget=(--max-budget-usd "$cap")
 own=(--session-id "$run_id"); [ "$resumed" = 0 ] || own=()
-claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${own[@]+"${own[@]}"} ${budget[@]+"${budget[@]}"} "$@" \
+start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${own[@]+"${own[@]}"} ${budget[@]+"${budget[@]}"} "$@" \
   || status=$?
-while [ -f "$run_dir/handoff" ]; do
-  next="$(cat "$run_dir/handoff")"
-  rm -f "$run_dir/handoff"
-  [ -n "$next" ] || break
-  if [ -n "$cap" ]; then
+# When a session ends, the next one: the handoff's message starts a fresh session; else a failed --done check
+# resumes this session with the failure; else, once, the time left resumes it; else the run ends.
+tried=0; timed=0
+while :; do
+  next=""
+  if [ -f "$run_dir/handoff" ]; then next="$(cat "$run_dir/handoff")"; rm -f "$run_dir/handoff"; fi
+  if [ -n "$next" ] && [ -n "$cap" ]; then
     left="$(python3 -c 'import sys;print(max(0,round(float(sys.argv[1])-float(sys.argv[2]),4)))' "$cap" \
       "$(python3 "$share/summary.py" spent "${ids[@]}")")"
-    if [ "$left" = 0 ]; then echo "claude-freehand: the \$$cap budget is spent; no new session." >&2; break; fi
-    budget=(--max-budget-usd "$left")
+    if [ "$left" = 0 ]; then echo "claude-freehand: the \$$cap budget is spent; no new session." >&2; next=""
+    else budget=(--max-budget-usd "$left"); fi
   fi
-  from="$CLAUDE_FREEHAND_SESSION"
-  CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
-  ids+=("$CLAUDE_FREEHAND_SESSION")
-  [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+  if [ -n "$next" ]; then
+    from="$CLAUDE_FREEHAND_SESSION"
+    CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+    ids+=("$CLAUDE_FREEHAND_SESSION")
+    [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3]}))' \
-    "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
-  status=0
-  claude "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
-    --session-id "$CLAUDE_FREEHAND_SESSION" -- "$next" \
-    || status=$?
+      "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
+    status=0
+    start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
+      --session-id "$CLAUDE_FREEHAND_SESSION" -- "$next" || status=$?
+    continue
+  fi
+  if [ -n "$done_cmd" ]; then
+    code=0
+    bash -c "$done_cmd" > "$run_dir/done.out" 2>&1 < /dev/null || code=$?
+    [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+"command":sys.argv[1],"exit":int(sys.argv[2])}))' "$done_cmd" "$code" >> "$log/done.jsonl"
+    if [ "$code" != 0 ]; then
+      tried=$((tried + 1))
+      if [ "$tried" -gt "$done_tries" ]; then
+        echo "claude-freehand: \`$done_cmd\` still exits $code after $done_tries times back; the run ends." >&2
+        break
+      fi
+      msg="$(python3 -c 'import sys
+text = open(sys.argv[1], errors="replace").read().splitlines()[-60:]
+print(f"`{sys.argv[2]}` exited {sys.argv[3]} (time {sys.argv[4]} of {sys.argv[5]} it comes back). The last lines of "
+      "its output:\n\n```\n" + "\n".join(text) + "\n```")' \
+        "$run_dir/done.out" "$done_cmd" "$code" "$tried" "$done_tries")"
+      status=0
+      start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
+        --resume "$CLAUDE_FREEHAND_SESSION" -- "$msg" || status=$?
+      continue
+    fi
+  fi
+  # A headless run of its own that ends with time to spare hears so once; a worker's time is its parent's to use.
+  if [ "$timed" = 0 ] && [ "$print" = 1 ] && [ -z "$parent_run" ] && [ -n "$deadline" ] \
+    && [[ ",${CLAUDE_FREEHAND_DROP-}," != *,time-left,* ]]; then
+    end="${deadline%%$'\t'*}"; now="$(date +%s)"; began="$(cat "$run_dir/started")"
+    if [ $((end - now)) -gt 120 ] && [ $(((end - now) * 10)) -gt $((end - began)) ]; then
+      timed=1
+      msg="This session ended at $(date +%H:%M), $(((end - now) / 60)) min before the run's deadline"
+      msg+=" (${deadline#*$'\t'}). The next reply without a tool call ends the run."
+      [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+"left_s":int(sys.argv[1])}))' "$((end - now))" >> "$log/time-left.jsonl"
+      status=0
+      start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
+        --resume "$CLAUDE_FREEHAND_SESSION" -- "$msg" || status=$?
+      continue
+    fi
+  fi
+  break
 done
 finished="$status"
 exit "$status"

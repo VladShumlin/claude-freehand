@@ -68,15 +68,23 @@ class Context(Sandbox):
         text = self.prompt()
         self.assertIn("<skills>", text)
         self.assertIn("In .claude/skills/<name>/SKILL.md:\n- release: Cut a release.\n", text)
-        self.assertIn("In ~/.claude/skills/<name>/SKILL.md:\n- notes: ", text)
         self.assertNotIn(str(self.repo), text)                      # no folder's own path: the same in every worktree
-        self.assertIn("- notes: Keep meeting notes.", text)
         self.assertNotIn("a second one", text)
-        self.assertLess(text.index("- release:"), text.index("- notes:"))      # the project's first
+        # the project has skills of its own: yours by name, their descriptions in the files
+        self.assertIn("In ~/.claude/skills/<name>/SKILL.md, by name (the description at the top of each file says "
+                      "when it applies): notes\n", text)
+        self.assertNotIn("Keep meeting notes", text)
+        self.assertLess(text.index("- release:"), text.index(": notes\n"))      # the project's first
+        self.env["CLAUDE_FREEHAND_USER_SKILLS"] = "full"
+        self.assertIn("In ~/.claude/skills/<name>/SKILL.md:\n- notes: Keep meeting notes.", self.prompt())
+        self.env["CLAUDE_FREEHAND_USER_SKILLS"] = "1"
+        shutil.rmtree(self.repo / ".claude")
+        shutil.rmtree(self.repo / ".agents")
+        self.assertIn("- notes: Keep meeting notes.", self.prompt())                # none of its own: yours in full
         (two / "SKILL.md").write_text("---\nname: notes\ndescription: " + "word " * 200 + "\n---\n")
         self.assertIn("- notes: " + ("word " * 100)[:250] + "…\n", self.prompt())   # folded and cut at 250
         self.env["CLAUDE_FREEHAND_USER_SKILLS"] = "0"
-        self.assertNotIn("- notes:", self.prompt())
+        self.assertNotIn("notes", self.prompt())
 
     def test_settings_keep_your_rules_and_add_the_meter(self):
         self.user_settings({"permissions": {"deny": ["Bash(git push:*)"]}, "env": {"X": "1"},

@@ -6,14 +6,19 @@
 
 Per session (the first and one per handoff): turns, input tokens with the cached share, output tokens, the context at
 the end, the cost at API prices (meter.py's), minutes; read from Claude Code's transcripts. From commands.log: how
-many commands, the minutes in them, how many failed or were stopped at their time limit.
+many commands, the minutes in them, how many failed or were stopped at their time limit, or left a job running. Per
+worker (a claude-freehand run started from this one's commands, share/family.py): its folder, log and session, whether
+it was still running, and its cost. cost_usd is the whole run's: its sessions' and its workers'.
 """
 import json
+import re
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import family  # noqa: E402
 from meter import cost  # noqa: E402
 
 
@@ -28,15 +33,20 @@ def stamp(text: str) -> float:
     return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
 
 
-def session(sid: str) -> dict:
+def session(sid: str, since: float = 0.0) -> dict:
+    """One session's totals; with since, only what it recorded from then on (a fork's copy of the conversation it was
+    forked from is older, and is that conversation's)."""
     found = sorted((Path.home() / ".claude" / "projects").glob(f"*/{sid}.jsonl"))
     out = {"id": sid, "transcript": str(found[0]) if found else None}
     if not found:
         return out
-    usage, models, times = {}, {}, []
+    usage, models, times, refused = {}, {}, [], []
     for rec in lines(found[0]):
+        if since and rec.get("timestamp") and stamp(rec["timestamp"]) < since:
+            continue
         if rec.get("timestamp"):
             times.append(stamp(rec["timestamp"]))
+        refused += refusals(rec)
         msg = rec.get("message") if rec.get("type") == "assistant" else None
         if isinstance(msg, dict) and msg.get("usage") and msg.get("id"):
             usage[msg["id"]] = msg["usage"]
@@ -51,7 +61,38 @@ def session(sid: str) -> dict:
                context_end=size[-1] if size else 0,
                cost_usd=None if None in costs else round(sum(costs), 2),
                minutes=round((max(times) - min(times)) / 60, 1) if times else 0)
+    if refused:
+        out["refused"] = refused
     return out
+
+
+DENIED = "Permission for this action was denied"
+
+
+def refusals(rec: dict) -> list:
+    """The reasons of the tool calls the permission check refused in one transcript record."""
+    msg = rec.get("message") if rec.get("type") == "user" else None
+    out = []
+    for block in (msg.get("content") if isinstance(msg, dict) and isinstance(msg.get("content"), list) else []):
+        if not isinstance(block, dict) or block.get("type") != "tool_result":
+            continue
+        parts = block.get("content")
+        text = parts if isinstance(parts, str) else " ".join(
+            b.get("text", "") for b in parts or [] if isinstance(b, dict))
+        if text.startswith(DENIED):
+            found = re.search(r"Reason: ([^.\n]*)", text)
+            out.append(found.group(1).strip() if found else "denied")
+    return out
+
+
+def brief(log) -> dict:
+    """What a worker was asked (its -p text) and whether it was forked from a conversation, from its launch.json."""
+    try:
+        args = json.loads((Path(log) / "launch.json").read_text(encoding="utf-8")).get("args") or []
+    except (OSError, ValueError, TypeError):
+        return {}
+    task = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--print")), None)
+    return {"brief": task, "forked": "--fork-session" in args}
 
 
 def summary(log: Path, ended: str) -> dict:
@@ -62,17 +103,65 @@ def summary(log: Path, ended: str) -> dict:
         pass
     ids = [launch.get("session_id") or log.name] + [h.get("to") for h in lines(log / "handoffs.log") if h.get("to")]
     commands = lines(log / "commands.log")
-    return {"run": log.name, "cwd": launch.get("cwd"), "started": launch.get("time"),
+    forked = float(launch.get("env", {}).get("CLAUDE_FREEHAND_FORKED_AT") or 0)
+    sessions = [session(s, forked if i == 0 else 0.0) for i, s in enumerate(ids)]
+    run_dir = launch.get("run_dir")
+    keys = ("session", "cwd", "log", "run_dir", "running", "cost_usd")
+    workers = [{**{k: w.get(k) for k in keys}, **brief(w.get("log"))}
+               for w in (family.workers(run_dir) if run_dir else [])]
+    own = [s.get("cost_usd") for s in sessions if s.get("transcript")]
+    out = {"run": log.name, "cwd": launch.get("cwd"), "started": launch.get("time"),
             "ended": datetime.now().astimezone().strftime("%Y-%m-%dT%H:%M:%S%z"),
             "exit": "stopped by a signal" if ended == "signal" else int(ended) if ended.isdigit() else ended,
-            "sessions": [session(s) for s in ids],
+            "sessions": sessions,
             "commands": {"count": len(commands),
                          "minutes": round(sum(float(c.get("seconds") or 0) for c in commands) / 60, 1),
                          "failed": sum(1 for c in commands if c.get("exit") not in (0, None)),
-                         "stopped_at_limit": sum(1 for c in commands if c.get("exit") is None)}}
+                         "stopped_at_limit": sum(1 for c in commands if c.get("exit") is None),
+                         "left_running": sum(1 for c in commands if c.get("left_running"))}}
+    if launch.get("parent"):
+        out["parent"] = launch["parent"]
+    if (launch.get("env") or {}).get("CLAUDE_FREEHAND_DEADLINE"):
+        end = float(launch["env"]["CLAUDE_FREEHAND_DEADLINE"])
+        out["deadline"] = datetime.fromtimestamp(end).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
+        out["deadline_left_min"] = round((end - time.time()) / 60, 1)     # at the end; below 0 once it passed
+    if workers:
+        out["workers"] = workers
+    refused = [r for s in sessions for r in s.pop("refused", [])]
+    if refused:
+        out["refused"] = refused
+    problems = lines(log / "problems.jsonl")
+    if problems:
+        out["problems"] = problems
+    resumed = lines(log / "time-left.jsonl")
+    if resumed:
+        out["resumed_with_time_left_min"] = round(resumed[0].get("left_s", 0) / 60, 1)
+    checks = lines(log / "done.jsonl")
+    if checks:
+        out["done"] = {"command": checks[-1].get("command"), "passed": checks[-1].get("exit") == 0,
+                       "exits": [c.get("exit") for c in checks]}
+    if None not in own:
+        out["cost_usd"] = round(sum(own) + sum(w.get("cost_usd") or 0 for w in workers), 2)
+    return out
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["tell"]:                      # for the person, on stderr when the run ends
+        try:
+            data = json.loads((Path(sys.argv[2]) / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        words = []
+        if data.get("refused"):
+            words.append(f"{len(data['refused'])} command(s) refused by the permission check "
+                         f"({', '.join(sorted(set(data['refused'])))})")
+        if data.get("problems"):
+            words.append(f"{len(data['problems'])} problem(s) reported")
+        if data.get("done") and not data["done"]["passed"]:
+            words.append(f"`{data['done']['command']}` still failed")
+        if words:
+            print(f"claude-freehand: {'; '.join(words)}; see {sys.argv[2]}/summary.json", file=sys.stderr)
+        return
     if sys.argv[1:2] == ["spent"]:
         print(round(sum(session(s).get("cost_usd") or 0 for s in sys.argv[2:]), 4))
         return

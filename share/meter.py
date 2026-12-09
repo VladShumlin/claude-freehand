@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """claude-freehand's meter: after each turn that runs a tool, one line the model sees (PostToolUse additionalContext)
-with the turn, the context size and the window, the session's tokens with their cached share, their cost at API prices,
-and the elapsed time, read from the transcript. It must never break the loop, so any failure prints nothing; with the
-run log on, each line or failure also goes to meter.log. In an interactive session (CLAUDE_FREEHAND_PROGRESS=1) the
-line also says when the person has heard nothing for 5 replies or 60 seconds, at most 3 times per message of theirs, as
-Freehand's progress reminders."""
+with the turn, the context size and the window, the session's cost at API prices (its tokens, for a model without
+prices), and the elapsed time with the part of it spent in commands (the rest is the model's turns), read from the transcript;
+then, when they are there, the time left before the run's deadline, the workers (runs started from this one's commands)
+with what they cost, and the jobs commands left running, each named once when it ends (share/family.py). It must never
+break the loop, so any failure prints nothing; with the run log on, each line or failure also goes to meter.log. In an
+interactive session (CLAUDE_FREEHAND_PROGRESS=1) the line also says when the person has heard nothing for 5 replies or
+60 seconds, at most 3 times per message of theirs, as Freehand's progress reminders."""
 import json
 import os
 import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import family  # noqa: E402
 
 # Every model the launcher runs (Opus or stronger) has a 1M-token window; nothing compacts the context before it.
 WINDOW = int(os.environ.get("CLAUDE_FREEHAND_WINDOW") or 1_000_000)
@@ -137,15 +143,59 @@ def silence(records: list, state_dir: str):
     return f"the person has heard nothing from you for {elapsed(seconds)} ({silent} replies)"
 
 
+def in_commands(records: list) -> float:
+    """Seconds during which at least one of the session's commands was running: from the message that called a tool
+    to the record holding its result, with commands that ran at the same time counted once."""
+    began, spans = {}, []
+    for rec in records:
+        for b in (rec.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict):
+                continue
+            if rec.get("type") == "assistant" and b.get("type") == "tool_use" and b.get("id"):
+                began.setdefault(b["id"], stamp(rec))
+            elif rec.get("type") == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in began:
+                spans.append((began.pop(b["tool_use_id"]), stamp(rec)))
+    total, reach = 0.0, None
+    for start, end in sorted(spans):
+        if reach is None or start > reach:
+            total, reach = total + max(0.0, end - start), end
+        elif end > reach:
+            total, reach = total + end - reach, end
+    return total
+
+
+def link(transcript: str) -> None:
+    """transcript.jsonl in the run's log: the conversation as Claude Code writes it, the latest session's."""
+    folder = os.environ.get("CLAUDE_FREEHAND_LOG_DIR")
+    if not folder or not transcript:
+        return
+    path = os.path.join(folder, "transcript.jsonl")
+    try:
+        if os.readlink(path) == transcript:
+            return
+    except OSError:
+        pass
+    try:
+        os.symlink(transcript, path + f".{os.getpid()}")
+        os.replace(path + f".{os.getpid()}", path)
+    except OSError:
+        pass
+
+
 def main(event: dict) -> None:
     started = time.monotonic()
+    link(str(event.get("transcript_path") or ""))
     call_id = str(event.get("tool_use_id") or "")
     usages, models, first, turn = {}, {}, None, None  # a message is written once per content block: one usage per id
     records = []
+    # A fork's transcript starts with a copy of the conversation it was forked from: that is the other's spending.
+    forked = float(os.environ.get("CLAUDE_FREEHAND_FORKED_AT") or 0)
     for line in read(event["transcript_path"], call_id):
         try:
             rec = json.loads(line)
         except ValueError:
+            continue
+        if forked and rec.get("timestamp") and stamp(rec) < forked:
             continue
         records.append(rec)
         if first is None and rec.get("timestamp"):
@@ -174,10 +224,16 @@ def main(event: dict) -> None:
     share = round(100 * cached / (fresh + cached)) if fresh + cached else 0
     window = f"{WINDOW / 1e6:g}M" if WINDOW >= 1_000_000 else k(WINDOW)
     costs = [cost(models[m], u) for m, u in usages.items()]
-    line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · "
-            f"session in {k(fresh + cached)} ({share}% cached) out {k(out)}"
-            + ("" if None in costs else f" · ${sum(costs):.2f}")
-            + (f" · {elapsed(since.total_seconds())}" if since else ""))
+    spent = (f"session in {k(fresh + cached)} ({share}% cached) out {k(out)}" if None in costs   # no prices known
+             else f"${sum(costs):.2f}")
+    line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · {spent}"
+            + (f" · {elapsed(since.total_seconds())}, {elapsed(in_commands(records))} in commands" if since else ""))
+    run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
+    if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
+        family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
+    parts = family.meter_parts(run_dir, time.time(), event.get("cwd"))
+    for part in parts:
+        line += f" · {part}"
     if os.environ.get("CLAUDE_FREEHAND_PROGRESS") == "1":
         quiet = silence(records, state_dir(event["transcript_path"]))
         if quiet:

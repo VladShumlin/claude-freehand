@@ -37,6 +37,33 @@ class Meter(Sandbox):
         self.assertTrue(line.startswith("[meter] turn 2 · context 2.5K of 1M · session in 4.5K (47% cached) out 90 "
                                                    "· 1m 1"), line)
 
+    def test_a_model_with_prices_shows_its_cost_not_its_tokens(self):
+        start = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            json.dumps({"type": "user", "timestamp": start, "message": {"content": "task"}}),
+            assistant("m1", "c1", 0, 0, 0, 50_000, start, model="claude-opus-5-5")]) + "\n")
+        line = self.line(self.meter(t, "c1"))
+        self.assertTrue(line.startswith("[meter] turn 1 · context 50.0K of 1M · $1.00 · 3"), line)
+        self.assertNotIn("session in", line)
+
+    def test_the_part_of_the_time_spent_in_commands(self):
+        at = datetime.now(timezone.utc) - timedelta(seconds=100)
+        ts = [(at + timedelta(seconds=s)).isoformat() for s in range(0, 101)]
+
+        def result(call_id, when):
+            return json.dumps({"type": "user", "timestamp": when, "message": {"content": [
+                {"type": "tool_result", "tool_use_id": call_id}]}})
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            json.dumps({"type": "user", "timestamp": ts[0], "message": {"content": "task"}}),
+            assistant("m1", "c1", 10, 0, 0, 5, ts[10]),
+            assistant("m1", "c1b", 10, 0, 0, 5, ts[10]),            # two commands at once: 10 s to 40 s
+            result("c1", ts[30]), result("c1b", ts[40]),
+            assistant("m2", "c2", 10, 0, 0, 5, ts[50]), result("c2", ts[75]),
+            assistant("m3", "c3", 10, 0, 0, 5, ts[90])]) + "\n")
+        self.assertIn(", 55s in commands", self.line(self.meter(t, "c3")))
+
     def test_cost_at_api_prices(self):
         start = datetime.now(timezone.utc).isoformat()
         t = self.tmp / "t.jsonl"
@@ -99,6 +126,18 @@ class Meter(Sandbox):
         self.assertIn("ms", entries[0])
         self.assertEqual(entries[1]["tool_use_id"], "c2")
         self.assertIn("FileNotFoundError", entries[1]["error"])
+
+    def test_links_the_conversation_into_the_run_log(self):
+        start = datetime.now(timezone.utc).isoformat()
+        first, second = self.tmp / "a.jsonl", self.tmp / "b.jsonl"
+        for t in (first, second):
+            t.write_text(assistant("m1", "c1", 100, 0, 0, 10, start) + "\n")
+        log = self.tmp / "log"
+        log.mkdir()
+        self.meter(first, "c1", {"CLAUDE_FREEHAND_LOG_DIR": str(log)})
+        self.assertEqual((log / "transcript.jsonl").resolve(), first.resolve())
+        self.meter(second, "c1", {"CLAUDE_FREEHAND_LOG_DIR": str(log)})     # a new session, after a handoff
+        self.assertEqual((log / "transcript.jsonl").resolve(), second.resolve())
 
     def test_one_line_per_turn_for_parallel_commands(self):
         start = datetime.now(timezone.utc).isoformat()

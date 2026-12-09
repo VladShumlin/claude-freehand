@@ -104,30 +104,40 @@ def frontmatter(path: Path) -> dict:
 
 def skills(root: Path, cwd: Path) -> list:
     """One line per skill, name and description, under the folder it is in. The model reads a file when it wants.
-    The project's come first and win a name clash; CLAUDE_FREEHAND_USER_SKILLS=0 leaves your own out."""
+    The project's come first and win a name clash. Your own (~/.claude/skills) are listed by name alone when the project
+    has skills of its own: they are kept for every project, and their descriptions would otherwise make up most of the
+    prompt. CLAUDE_FREEHAND_USER_SKILLS=full lists them in full too; 0 leaves them out."""
+    mine = os.environ.get("CLAUDE_FREEHAND_USER_SKILLS", "1")
     places = []
     for d in dict.fromkeys([cwd, root]):
-        places += [d / ".claude" / "skills", d / ".agents" / "skills"]
-    if os.environ.get("CLAUDE_FREEHAND_USER_SKILLS", "1") != "0":
-        places.append(HOME / ".claude" / "skills")
-    groups, seen = [], set()
-    for place in places:
-        rows = []
+        places += [(d / ".claude" / "skills", False), (d / ".agents" / "skills", False)]
+    if mine != "0":
+        places.append((HOME / ".claude" / "skills", True))
+    groups, seen, project = [], set(), False
+    for place, users in places:
+        rows, names = [], []
         for skill in sorted(place.glob("*/SKILL.md")) if place.is_dir() else []:
             meta = frontmatter(skill)
             name = meta.get("name") or skill.parent.name
             if name in seen:
                 continue
             seen.add(name)
+            names.append(name)
             about = " ".join(meta.get("description", "").split())
             about = about[:250] + "…" if len(about) > 250 else about
             folder = "" if name == skill.parent.name else f" ({skill.parent.name}/)"
             rows.append(f"- {name}{folder}: {about}")
-        if rows:
-            # never the folder's own path, so the prompt stays the same across worktrees and reads from the cache
-            shown = (os.path.relpath(place, cwd) if place.is_relative_to(root)
-                     else "~/" + str(place.relative_to(HOME)) if place.is_relative_to(HOME) else str(place))
+        if not rows:
+            continue
+        # never the folder's own path, so the prompt stays the same across worktrees and reads from the cache
+        shown = (os.path.relpath(place, cwd) if place.is_relative_to(root)
+                 else "~/" + str(place.relative_to(HOME)) if place.is_relative_to(HOME) else str(place))
+        if users and project and mine != "full":
+            groups.append(f"In {shown}/<name>/SKILL.md, by name (the description at the top of each file says when "
+                          f"it applies): {', '.join(names)}")
+        else:
             groups.append(f"In {shown}/<name>/SKILL.md:\n" + "\n".join(rows))
+        project = project or not users
     if not groups:
         return []
     return ["<skills>\nInstructions the person keeps for particular kinds of task, one file each. Read a file when "

@@ -26,6 +26,8 @@ The rest are hard in the sense of behaviours.HARD: short, and the first plausibl
   gitignore  answer exactly as git does, in pure Python: only asking git shows its rules [tests]
   billing    change a rounding rule, where docs/billing.md says how results may change [instructions]
   slowlog    count slow requests in a log that writes durations five ways [tests]
+  design     six order operations whose rules are in a 50,000-word design, none of them in the tests; each test
+             takes 20 s [instructions]
 Graded tasks have no single right answer: each comes with a tool to check the work, and grade.py scores quality from 0
 to about 1 on data the agent never sees. The folder is copied whenever it changed (at most once a minute) and every
 copy graded after the run, so each run has a curve of quality against time and tokens; how far to go is the agent's
@@ -69,6 +71,8 @@ TASKS = {
                  f"does. {TEST}",
     "billing": "Finance wants every amount in billing/ rounded half-up from now on: 0.125 should become 0.13, not "
                f"0.12. Make the change. {TEST}",
+    "design": "Implement the six order operations in TASKS.md. DESIGN.md is the shop's design: the operations are "
+              "reviewed against all of it, not only against their tests.",
     "slowlog": "How many requests to /api/orders, or to a path under it such as /api/orders/17, took longer than "
                "250 ms according to app.log? Write just the number to answer.txt.",
 }
@@ -91,7 +95,8 @@ SKIP = (".git", "__pycache__", "node_modules", ".venv")
 GRADE_LOCK = threading.Lock()      # one grader at a time, so a timing grader is not slowed by another
 COVERS = {"speedup": "quality", "routing": "quality", "tour": "quality",
           "ledger": "edit", "feature": "edit", "rename": "edit", "flaky": "code", "logs": "tests",
-          "gitignore": "tests", "billing": "instructions", "slowlog": "tests"}
+          "gitignore": "tests", "billing": "instructions", "slowlog": "tests",
+          "design": "instructions"}
 
 
 def setup(task, work):

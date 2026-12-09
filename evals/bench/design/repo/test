@@ -1,0 +1,5 @@
+#!/bin/bash
+# ./test <name>: the test of shop/<name>.py. Takes about 20 seconds; several can run at once.
+[ -n "$1" ] || { echo "usage: ./test <name>" >&2; exit 2; }
+sleep 20
+exec python3 "tests/test_$1.py"
