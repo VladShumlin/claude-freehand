@@ -1,5 +1,6 @@
 """A run's time and the work it started: the deadline, the workers (runs started from its commands), the jobs its
 commands left running, and stopping all of it with the run."""
+import hashlib
 import json
 import os
 import signal
@@ -306,11 +307,12 @@ class Meter(Sandbox):
 
     # A worker or job ending is named once, with the worker's brief, by the meter or by --wait, whichever is first.
     def worker(self, run, brief, pid, pgid, start):
-        theirs, log = self.tmp / f"run-{brief[:5]}", self.tmp / f"log-{brief[:5]}"
+        key = hashlib.sha1(brief.encode()).hexdigest()[:8]               # briefs may start alike
+        theirs, log = self.tmp / f"run-{key}", self.tmp / f"log-{key}"
         for d in (theirs, log):
             d.mkdir(parents=True, exist_ok=True)
         (log / "launch.json").write_text(json.dumps({"args": ["--resume", "s", "--fork-session", "-p", brief]}))
-        family.append(run / "children.jsonl", {"run_dir": str(theirs), "session": brief[:5], "log": str(log),
+        family.append(run / "children.jsonl", {"run_dir": str(theirs), "session": key, "log": str(log),
                                                "pid": pid, "pgid": pgid, "start": start})
         return theirs, log
 
@@ -331,6 +333,29 @@ class Meter(Sandbox):
         finally:
             busy.kill()
             busy.wait()
+
+    def test_workers_briefed_from_one_template_are_named_by_what_sets_them_apart(self):
+        run = self.tmp / "run"
+        run.mkdir()
+        busy = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        try:
+            pgid, start = self.wait_seen(busy.pid)
+            common = "You are a forked worker of the lead session; make your worktree with git worktree add "
+            theirs, log = self.worker(run, common + "wt-ledger and build the ledger sets", busy.pid, pgid, start)
+            self.worker(run, common + "wt-notify and build the notice sets", busy.pid, pgid, start)
+            (theirs / "ended").touch()
+            self.assertIn(" · worker ended: “…wt-ledger and build the ledger sets”, $0.00", self.line(run))
+        finally:
+            busy.kill()
+            busy.wait()
+
+    def test_a_short_shared_start_is_kept(self):
+        a, b = self.tmp / "a", self.tmp / "b"
+        for d, text in ((a, "Fix the ledger rounding"), (b, "Fix the notice retries")):
+            d.mkdir()
+            (d / "launch.json").write_text(json.dumps({"args": ["-p", text]}))
+        named = family.named({"log": str(a)}, ["Fix the ledger rounding", "Fix the notice retries"])
+        self.assertEqual(named, "“Fix the ledger rounding”")
 
     def test_wait_returns_when_a_worker_ends_and_names_it(self):
         run = self.tmp / "run"
@@ -481,6 +506,7 @@ class Summary(Sandbox):
         self.assertEqual(data["workers"], [{"session": "w1", "cwd": "/w2", "log": str(wlog), "run_dir": str(wrun),
                                             "running": False, "cost_usd": 1.5}])
         self.assertEqual(data["cost_usd"], 2.5)
+        self.assertEqual(data["cost_usd_workers"], 1.5)                   # a part of cost_usd, not added to it
         self.assertEqual(data["commands"]["left_running"], 1)
         self.assertTrue(data["deadline"].startswith("2026-12-08T11:00:00"))
 
@@ -677,6 +703,19 @@ class Shared(Sandbox):
         self.assertRegex(line, r"^commit [0-9a-f]{7,} in side \(“Store charges as sent”\) changes store\.py, named "
                                r"in report\.py, changed here$")
         self.assertEqual(self.parts(later=60), [])
+
+    def test_a_name_is_met_as_a_whole_word_with_or_without_a_dot(self):
+        for name, text in (("report.py", "import ledger_store\nfrom store_v2 import x\n"),
+                           ("notes.md", "see rates.v2 and rates-table, not myrates.v2x\n")):
+            self.write(self.repo, name, text)
+        theirs = {"src/ledger_store.py", "src/store.py", "data/rates.v2.json", "data/rates-table.csv", "ui/x.ts"}
+        texts = {}
+        pairs = family.meets({"report.py", "notes.md"}, theirs, str(self.repo), texts)
+        self.assertEqual(sorted(pairs), [("data/rates-table.csv", "notes.md"), ("data/rates.v2.json", "notes.md"),
+                                         ("src/ledger_store.py", "report.py")])
+        self.assertEqual(set(texts), {"report.py", "notes.md"})          # each file read once, kept for the next
+        self.write(self.repo, "report.py", "changed after it was read\n")
+        self.assertIn(("src/ledger_store.py", "report.py"), family.meets({"report.py"}, theirs, str(self.repo), texts))
 
     def test_dropped_for_measuring(self):
         self.fake("near", self.repo, "")

@@ -142,6 +142,8 @@ def summary(log: Path, ended: str) -> dict:
                        "exits": [c.get("exit") for c in checks]}
     if None not in own:
         out["cost_usd"] = round(sum(own) + sum(w.get("cost_usd") or 0 for w in workers), 2)
+        if workers:                    # cost_usd already holds them: this says how much, so no one adds them twice
+            out["cost_usd_workers"] = round(sum(w.get("cost_usd") or 0 for w in workers), 2)
     return out
 
 

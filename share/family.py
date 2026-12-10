@@ -222,14 +222,31 @@ def head(text: str, n: int = 60) -> str:
     return words[:n] + ("…" if len(words) > n else "")
 
 
-def named(w: dict) -> str:
-    """A worker as the meter and a wait name it: the first words of its brief (its -p text)."""
+def brief(w: dict) -> str | None:
+    """A worker's brief: its -p text."""
     try:
         args = json.loads((Path(w["log"]) / "launch.json").read_text(encoding="utf-8")).get("args") or []
     except (OSError, ValueError, TypeError, KeyError):
         args = []
-    task = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--print")), None)
-    return f"“{head(task)}”" if task else f"session {w.get('session')}"
+    return next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--print")), None)
+
+
+def named(w: dict, siblings: list = ()) -> str:
+    """A worker as the meter and a wait name it: the first words of its brief that set it apart. Briefs written
+    from one template start alike, so the words the run's other briefs share with it at the start are left out."""
+    task = brief(w)
+    if not task:
+        return f"session {w.get('session')}"
+    words, same = task.split(), 0
+    for other in siblings:
+        if other and other != task:
+            theirs, n = other.split(), 0
+            while n < min(len(words), len(theirs)) and words[n] == theirs[n]:
+                n += 1
+            same = max(same, n)
+    if same >= 4 and same < len(words):                   # a shared start of a few words is still their own
+        return f"“…{head(' '.join(words[same:]))}”"
+    return f"“{head(task)}”"
 
 
 def ended_untold(run_dir: str, table: dict | None = None) -> list:
@@ -237,9 +254,12 @@ def ended_untold(run_dir: str, table: dict | None = None) -> list:
     table = processes() if table is None else table
     out = []
     seen = told(run_dir, "workers")
-    for w in workers(run_dir, table):
+    ws = workers(run_dir, table)
+    briefs = None
+    for w in ws:
         if not w["running"] and w.get("session") not in seen:
-            out.append(("workers", w.get("session"), f"worker ended: {named(w)}, ${w['cost_usd']:.2f}"))
+            briefs = [brief(x) for x in ws] if briefs is None else briefs
+            out.append(("workers", w.get("session"), f"worker ended: {named(w, briefs)}, ${w['cost_usd']:.2f}"))
     seen = told(run_dir, "jobs")
     for j in jobs(run_dir, table):
         key = f"{j['pgid']}@{j.get('time')}"              # a process group id can be reused
@@ -288,6 +308,7 @@ def meter_parts(run_dir: str | None, now: float, cwd: str | None = None) -> list
 
 GENERIC = {"index", "main", "init", "__init__", "utils", "util", "types", "test", "tests", "conftest", "setup",
            "readme", "config", "constants", "common", "base", "models", "app", "package", "makefile", "license"}
+WORD = re.compile(r"[\w-]+")
 EVERY_S = 20                               # how often the other runs and the commits are looked at
 RUNS = 3                                   # other runs named in one line; the rest counted
 
@@ -344,16 +365,29 @@ def stem(path: str) -> str:
     return os.path.splitext(os.path.basename(path))[0]
 
 
-def meets(mine: set, theirs: set, top: str) -> list:
-    """(their file, my file) for each file both changed, and each file of theirs one of mine names by its name."""
+def meets(mine: set, theirs: set, top: str, texts: dict | None = None) -> list:
+    """(their file, my file) for each file both changed, and each file of theirs one of mine names by its name.
+    texts caches each of mine's words between calls: on a large change, reading every file once per name took
+    seconds a meter line."""
+    texts = {} if texts is None else texts
     out = [(f, f) for f in sorted(mine & theirs)]
     names = {g: stem(g) for g in sorted(theirs - mine) if len(stem(g)) >= 4 and stem(g).lower() not in GENERIC}
+    if not names:
+        return out
     for f in sorted(mine):
-        try:
-            text = Path(top, f).read_text(encoding="utf-8", errors="replace")[:400_000]
-        except OSError:
+        if f not in texts:
+            try:
+                text = Path(top, f).read_text(encoding="utf-8", errors="replace")[:400_000]
+            except OSError:
+                text = None
+            # a name of word characters and hyphens is named exactly when it is one of the text's maximal such runs
+            texts[f] = (text, set(WORD.findall(text)) if text is not None else set())
+        text, words = texts[f]
+        if text is None:
             continue
-        out += [(g, f) for g, n in names.items() if re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)]
+        out += [(g, f) for g, n in names.items()
+                if (n in words if WORD.fullmatch(n) else
+                    n in text and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text))]
     return out
 
 
@@ -402,7 +436,7 @@ def shared(run_dir: str, cwd: str, now: float | None = None) -> list:
     if not top:
         return []
     seen = told(run_dir, "shared")
-    new, parts, runs = set(), [], []
+    new, parts, runs, texts = set(), [], [], {}
     here = os.path.realpath(top)
     head_here = git(top, "rev-parse", "HEAD").strip()
     for key, launch in others(run_dir, cwd):
@@ -414,7 +448,7 @@ def shared(run_dir: str, cwd: str, now: float | None = None) -> list:
                 parts.append(f"another run works in this folder: {task_of(launch)}")
             continue
         base = git(top, "merge-base", head_here, git(there, "rev-parse", "HEAD").strip()).strip()
-        pairs = [x for x in meets(changed(top, base), changed(there, base), top) if f"{key}:{x}" not in seen]
+        pairs = [x for x in meets(changed(top, base), changed(there, base), top, texts) if f"{key}:{x}" not in seen]
         if pairs:
             new |= {f"{key}:{x}" for x in pairs}
             runs.append(f"another run ({task_of(launch)}, in {near(there, here)}) changes {said(pairs)}")
@@ -427,8 +461,10 @@ def shared(run_dir: str, cwd: str, now: float | None = None) -> list:
     mine = changed(top, base)
     if since is not None and mine:
         for h, branch, subject, files in commits(top, since):
-            pairs = meets(mine, set(files), top)
-            if pairs and h not in seen:
+            if h in seen:                                  # said once; a run's own told commits are not looked at again
+                continue
+            pairs = meets(mine, set(files), top, texts)
+            if pairs:
                 new.add(h)
                 parts.append(f"commit {h} in {branch} (“{head(subject)}”) changes {said(pairs)}")
     if new:

@@ -75,6 +75,24 @@ class Scale(unittest.TestCase):
         self.assertLess(shared_s, 1.5)
         self.assertLess(chars, 600)
 
+    def test_a_wide_change_against_many_commits_is_matched_quickly(self):
+        # one run's 150 changed files against six commits of 120 files each: a matcher that reads each file once
+        # per name took 8 s on a real repository of this shape
+        top = self.tmp / "wide"
+        top.mkdir()
+        body = "\n".join(f"from pkg.module_{i} import thing_{i}" for i in range(2000))
+        mine = set()
+        for i in range(150):
+            (top / f"mine_{i}.py").write_text(body + f"\nimport theirs_{i * 4}\n")
+            mine.add(f"mine_{i}.py")
+        texts, found, began = {}, 0, time.monotonic()
+        for c in range(6):
+            found += len(family.meets(mine, {f"pkg/theirs_{c * 120 + j}.py" for j in range(120)}, str(top), texts))
+        took = time.monotonic() - began
+        print(f"\nwide change: 150 files x 6 commits of 120: {took:.2f}s, {found} met")
+        self.assertEqual(found, 150)
+        self.assertLess(took, 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()
