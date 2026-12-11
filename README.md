@@ -57,7 +57,7 @@ claude-freehand
 | To be asked before each command | `claude-freehand --permission-mode manual` |
 
 Your project's `CLAUDE.md` or `AGENTS.md`, skills and settings carry over, and so do your own permission rules, hooks
-and MCP servers. Your `Bash(...)` deny rules also hold for a command run from inside another (`bash -c`, `eval`, `$(…)`, an interpreter's inline code), though not for one in a script file or built at run time ([details](docs/how-it-works.md#deny-rules)). Your plugins do not load. Flags you add are passed to `claude`.
+and MCP servers. Your `Bash(...)` deny rules are applied by freehand's `bash` itself (Claude Code applies them only to its own Bash tool), to each command and to one run from inside another (`bash -c`, `eval`, `$(…)`, an interpreter's inline code), though not for one in a script file or built at run time ([details](docs/how-it-works.md#deny-rules)). Your plugins do not load. Flags you add are passed to `claude`.
 [Using it on a project](docs/using-on-a-project.md) covers UI checks, wiki lookups, workers and safety.
 
 ## What changes
