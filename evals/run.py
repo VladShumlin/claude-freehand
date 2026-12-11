@@ -358,6 +358,7 @@ def agent(arm, work, tmp, task, model, footprint, cap_s, cap_tokens, extra_env=N
     footprint.saw(events + [{"session_id": sid} for sid in inner["sessions"]])
     r = Run(work, tmp, events, seconds, "".join(err)[-2000:], inner)
     r.capped, r.tokens = capped, sum(per_message.values()) + inner["input_tokens"]
+    r.returncode = proc.returncode
     return r
 
 

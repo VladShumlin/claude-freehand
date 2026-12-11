@@ -188,6 +188,9 @@ task's target; the round trip can beat it. The arms took 90, 122 and 140 turns. 
 </details>
 
 Fresh Claude Code missed 2 of the design task's 70 rules. One run per task is too few to call a quality difference.
+`python3 evals/bench.py --reps 3` runs each task three times per arm; each cell then gives the pass count (2/3) and
+the median of seconds, tokens and dollars with their range, and a run that failed (an agent error, a non-zero exit, a
+cap, no tokens, a crash) counts as one that did not pass. The results JSON keeps every run.
 
 ### Behaviours
 
