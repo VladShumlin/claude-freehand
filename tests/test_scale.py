@@ -70,7 +70,7 @@ class Scale(unittest.TestCase):
         shared_s = time.monotonic() - began
         chars = sum(len(p) for p in parts)
         print(f"\n{WORKTREES} worktrees, {ENDED + LIVE} runs ({LIVE} live): shared "
-              f"{shared_s:.2f}s; {chars} characters")
+              f"{shared_s:.2f}s; {chars} characters", flush=True)
         self.assertTrue(any("another run" in p and "ledger.py, changed here too" in p for p in parts), parts)
         self.assertLess(shared_s, 1.5)
         self.assertLess(chars, 600)
@@ -89,7 +89,7 @@ class Scale(unittest.TestCase):
         for c in range(6):
             found += len(family.meets(mine, {f"pkg/theirs_{c * 120 + j}.py" for j in range(120)}, str(top), texts))
         took = time.monotonic() - began
-        print(f"\nwide change: 150 files x 6 commits of 120: {took:.2f}s, {found} met")
+        print(f"\nwide change: 150 files x 6 commits of 120: {took:.2f}s, {found} met", flush=True)
         self.assertEqual(found, 150)
         self.assertLess(took, 1.5)
 

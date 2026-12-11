@@ -101,3 +101,22 @@ class Summary(Sandbox):
         out = subprocess.run([sys.executable, str(summary), "spent", "s1", "s2", "gone"], env=self.env,
                              capture_output=True, text=True, check=True)
         self.assertEqual(float(out.stdout), 3.0)
+
+    def test_command_output_and_the_part_in_the_context(self):
+        log, run = self.tmp / "log", self.tmp / "run"
+        log.mkdir()
+        (run / "outputs").mkdir(parents=True)
+        (run / "outputs" / "sizes.jsonl").write_text("".join(json.dumps({"session": "s1", "chars": n}) + "\n"
+                                                             for n in (300_000, 40)))
+        (log / "launch.json").write_text(json.dumps({"session_id": "s1", "cwd": "/w", "time": "t",
+                                                     "run_dir": str(run)}))
+        project = self.home / ".claude" / "projects" / "-w"
+        project.mkdir(parents=True)
+        (project / "s1.jsonl").write_text("\n".join(json.dumps(r) for r in [
+            {"type": "assistant", "timestamp": "2026-12-05T10:00:00Z", "message": {"id": "a", "usage": {}, "content": [
+                {"type": "tool_use", "id": "c1", "name": "mcp__freehand__bash"}]}},
+            {"type": "user", "timestamp": "2026-12-05T10:00:01Z", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "c1", "content": "z" * 1234}]}}]) + "\n")
+        out = subprocess.run([sys.executable, str(ROOT / "share" / "summary.py"), str(log), "0"], env=self.env,
+                             capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(out.stdout)["command_output"], {"chars": 300_040, "in_context_chars": 1234})

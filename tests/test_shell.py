@@ -55,6 +55,8 @@ class Shell(unittest.TestCase):
         self.assertEqual(path.read_text(), "".join(f"{i}\n" for i in range(1, 5001)))
         self.assertIn(": 5000 lines]", tail)
         self.assertEqual(len(list((run_dir / "outputs").glob("*.txt"))), 2)    # the short one is kept too
+        sizes = [json.loads(x)["chars"] for x in (run_dir / "outputs" / "sizes.jsonl").read_text().splitlines()]
+        self.assertEqual(sorted(sizes), [3, len(path.read_text())])
 
     def test_a_line_per_command_in_the_run_log(self):
         self.serve({"command": "echo hi"}, {"command": "exit 4"}, {"command": "sleep 5", "timeout_s": 1},

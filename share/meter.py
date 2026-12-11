@@ -173,6 +173,47 @@ def in_commands(records: list) -> float:
     return total
 
 
+OUTPUT_SHOWN = 100_000      # characters of command output from which the meter says how much reached the context
+BASH = "mcp__freehand__bash"
+
+
+def output_produced(run_dir: str | None, session: str | None = None) -> int:
+    """Characters of output the commands wrote, the session's (or the run's) from outputs/sizes.jsonl."""
+    total = 0
+    try:
+        with open(os.path.join(run_dir or "", "outputs", "sizes.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if session is None or rec.get("session") in (session, None):
+                    total += int(rec.get("chars") or 0)
+    except OSError:
+        pass
+    return total
+
+
+def output_in_context(records: list) -> int:
+    """Characters of command output that reached the context: the text of bash's results in the transcript."""
+    calls, total = set(), 0
+    for rec in records:
+        for b in (rec.get("message") or {}).get("content") or []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use" and b.get("name") == BASH:
+                calls.add(b.get("id"))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                parts = b.get("content")
+                total += len(parts) if isinstance(parts, str) else sum(
+                    len(p.get("text") or "") for p in parts or [] if isinstance(p, dict))
+    return total
+
+
+def chars(n: int) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1_000_000 else k(n)
+
+
 def link(transcript: str) -> None:
     """transcript.jsonl in the run's log: the conversation as Claude Code writes it, the latest session's."""
     folder = os.environ.get("CLAUDE_FREEHAND_LOG_DIR")
@@ -244,6 +285,10 @@ def main(event: dict) -> None:
     if load:
         line += f" · load {load[0]:.1f} on {load[1]} cores"
     run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
+    produced = output_produced(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0])
+    if produced >= OUTPUT_SHOWN:
+        line += (f" · command output {chars(produced)} characters, {chars(output_in_context(records))} of them in the"
+                 " context")
     if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
         family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
     parts = family.meter_parts(run_dir, time.time(), event.get("cwd"))

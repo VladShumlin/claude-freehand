@@ -109,6 +109,19 @@ def kept_file(env: dict):
     return tempfile.TemporaryFile()
 
 
+def record_size(env: dict, chars: int) -> None:
+    """outputs/sizes.jsonl in the run folder: each output's size and session, for the meter and the run's summary."""
+    run_dir = env.get("CLAUDE_FREEHAND_RUN_DIR")
+    if not run_dir or not os.path.isdir(os.path.join(run_dir, "outputs")):
+        return
+    line = json.dumps({"session": env.get("CLAUDE_FREEHAND_SESSION"), "chars": chars}) + "\n"
+    try:
+        with write_lock, open(os.path.join(run_dir, "outputs", "sizes.jsonl"), "a", encoding="utf-8") as f:
+            f.write(line)
+    except OSError:
+        pass
+
+
 def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True) -> tuple:
     """Output, then the exit code, or None when the command was stopped at its time limit; and whether something it
     started goes on after it returned (a job). A long output ends with a line naming the file that keeps it whole."""
@@ -135,6 +148,7 @@ def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
         path = out.name if isinstance(out.name, str) else None
+    record_size(env, len(text))
     if path and not text:
         os.remove(path)
     if code is not None:
