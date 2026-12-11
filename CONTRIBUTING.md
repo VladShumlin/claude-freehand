@@ -24,6 +24,11 @@ python3 evals/project.py        # on a real project, against claude: the change 
 Tests are offline: `tests/support.py` puts a fake `claude` on `PATH` that records its arguments, environment and
 input. Never call a real model from a test. A change in behaviour comes with a test.
 
+The harness makes no model calls and uses no network, except where `share/mcp.py` reaches MCP servers on purpose.
+`tests/test_no_network.py` scans `bin/`, `share/`, `install.sh` and `uninstall.sh` (Python with `ast`, shell with
+patterns) against an allowlist that names each such place, its function and the reason. A new one goes in that list
+with its reason; a place that is gone comes out of it, or the test fails.
+
 The evals are the other half: they run the real agent and check what it did, not what it was told. Write the check
 before the change. A change to what the model sees (the prompt, the meter, the skill list) states which scenario
 shows the effect, and a new capability comes with a scenario. They run on Opus by default, as `claude-freehand`

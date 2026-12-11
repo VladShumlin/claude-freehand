@@ -272,6 +272,11 @@ so they do not end up in output by accident (`CLAUDE_FREEHAND_HIDE_ENV` sets the
 is not a security boundary: `.env` files and `gh auth token` stay within reach. Use a container or VM for code you do
 not trust.
 
+The harness itself makes no model calls and uses no network, except where it reaches MCP servers on purpose
+(`share/mcp.py`: HTTP/SSE servers, and claude.ai connectors through `claude -p`); the model calls are those of the
+`claude` it starts. `tests/test_no_network.py` holds the code to that: it scans it and fails on any network use its
+allowlist does not name.
+
 ## Docs
 
 - [Using it on a project](docs/using-on-a-project.md): what carries over, UI checks, wikis, MCP servers, workers
