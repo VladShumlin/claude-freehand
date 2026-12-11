@@ -82,7 +82,7 @@ def refusals(rec: dict) -> list:
         text = parts if isinstance(parts, str) else " ".join(
             b.get("text", "") for b in parts or [] if isinstance(b, dict))
         if text.startswith(DENIED):
-            found = re.search(r"Reason: ([^.\n]*)", text)
+            found = re.search(r"Reason: (.*?)(?:\.(?:\s|$)|\n|$)", text)
             out.append(found.group(1).strip() if found else "denied")
     return out
 
@@ -129,7 +129,7 @@ def summary(log: Path, ended: str) -> dict:
     except (OSError, ValueError):
         pass
     ids = [launch.get("session_id") or log.name] + [h.get("to") for h in lines(log / "handoffs.log") if h.get("to")]
-    commands = lines(log / "commands.log")
+    commands = [c for c in lines(log / "commands.log") if not c.get("refused")]    # refused: never ran
     forked = float(launch.get("env", {}).get("CLAUDE_FREEHAND_FORKED_AT") or 0)
     sessions = [session(s, forked if i == 0 else 0.0) for i, s in enumerate(ids)]
     run_dir = launch.get("run_dir")

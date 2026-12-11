@@ -25,9 +25,11 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deny  # noqa: E402
 import family  # noqa: E402
 
 DEFAULT_S, MAX_S = 120, 86400
+summary_denied = "Permission for this action was denied"     # share/summary.py's DENIED
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 TOOL = {
@@ -186,6 +188,15 @@ def call(folder: str, request: dict, env: dict) -> None:
     except (TypeError, ValueError):
         timeout_s, given = DEFAULT_S, False
     command, started = str(args.get("command") or ""), time.monotonic()
+    try:
+        why = deny.refused(folder, command)
+    except Exception:                                      # a rule that cannot be read refuses nothing
+        why = None
+    if why:     # worded as Claude Code words a refusal, so the run's summary counts it with the others
+        log({"refused": why, "command": command[:500]})
+        send({"jsonrpc": "2.0", "id": request["id"], "result": {"isError": True, "content": [
+            {"type": "text", "text": f"{summary_denied}. Reason: {why}. The command did not run."}]}})
+        return
     try:
         text, code, job = run(folder, command, timeout_s, env, given)
         log({"seconds": round(time.monotonic() - started, 1), "exit": None if code is None else int(code),
