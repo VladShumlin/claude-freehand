@@ -62,6 +62,14 @@ def read(path: str, call_id: str, wait_s: float = 2.0) -> list[str]:
         time.sleep(0.05)
 
 
+def machine_load() -> tuple | None:
+    """The last minute's load average (processes running or waiting to run) and the cores; None where unknown."""
+    try:
+        return os.getloadavg()[0], os.cpu_count() or 0
+    except (OSError, AttributeError):
+        return None
+
+
 def log(entry: dict) -> None:
     folder = os.environ.get("CLAUDE_FREEHAND_LOG_DIR")
     if folder:
@@ -231,6 +239,9 @@ def main(event: dict) -> None:
     slept = family.asleep()
     if since and slept >= 60:
         line += f", {elapsed(slept)} of it with the computer asleep"
+    load = machine_load()
+    if load:
+        line += f" · load {load[0]:.1f} on {load[1]} cores"
     run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
     if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
         family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
@@ -242,7 +253,8 @@ def main(event: dict) -> None:
         if quiet:
             line += f" · {quiet}"
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": line}}))
-    log({"tool_use_id": event.get("tool_use_id"), "ms": round(1000 * (time.monotonic() - started)), "line": line})
+    log({"tool_use_id": event.get("tool_use_id"), "ms": round(1000 * (time.monotonic() - started)), "line": line,
+         **({"load": round(load[0], 2), "cores": load[1]} if load else {})})
 
 
 if __name__ == "__main__":

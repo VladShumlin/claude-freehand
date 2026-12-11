@@ -131,7 +131,9 @@ if [ -n "$done_cmd" ]; then
   fi
   case "$done_tries" in ''|*[!0-9]*) echo "claude-freehand: --done-tries takes a number." >&2; exit 2 ;; esac
   note=$'\n\n'"When this task ends, the framework runs \`$done_cmd\` in $PWD. If it fails, its exit code and the "
-  note+="last lines of its output come back to you as the next message, at most $done_tries times."
+  note+="last lines of its output come back to you as the next message, at most $done_tries times. While it runs, "
+  note+="this session is paused, and the workers and jobs it left go on. It is a command like any other: you can "
+  note+="also run it yourself, at any time."
   new=(); after=0; told=0
   for a in "$@"; do
     if [ "$after" = 1 ] && [ "$told" = 0 ] && [ "${a#-}" = "$a" ]; then a="$a$note"; told=1; fi
@@ -436,10 +438,12 @@ while :; do
     continue
   fi
   if [ -n "$done_cmd" ]; then
-    code=0
+    code=0; checked=$SECONDS
     bash -c "$done_cmd" > "$run_dir/done.out" 2>&1 < /dev/null || code=$?
+    checked=$((SECONDS - checked))
     [ -n "$log" ] && "$py" -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-"command":sys.argv[1],"exit":int(sys.argv[2])}))' "$done_cmd" "$code" >> "$log/done.jsonl"
+"command":sys.argv[1],"exit":int(sys.argv[2]),"seconds":int(sys.argv[3])}))' "$done_cmd" "$code" "$checked" \
+      >> "$log/done.jsonl"
     if [ "$code" != 0 ]; then
       tried=$((tried + 1))
       if [ "$tried" -gt "$done_tries" ]; then
@@ -448,9 +452,10 @@ while :; do
       fi
       msg="$("$py" -c 'import sys
 text = open(sys.argv[1], errors="replace").read().splitlines()[-60:]
-print(f"`{sys.argv[2]}` exited {sys.argv[3]} (time {sys.argv[4]} of {sys.argv[5]} it comes back). The last lines of "
-      "its output:\n\n```\n" + "\n".join(text) + "\n```")' \
-        "$run_dir/done.out" "$done_cmd" "$code" "$tried" "$done_tries")"
+m, s = divmod(int(sys.argv[6]), 60)
+print(f"`{sys.argv[2]}` exited {sys.argv[3]} after {m}m {s}s (time {sys.argv[4]} of {sys.argv[5]} it comes back). "
+      "The last lines of its output:\n\n```\n" + "\n".join(text) + "\n```")' \
+        "$run_dir/done.out" "$done_cmd" "$code" "$tried" "$done_tries" "$checked")"
       status=0
       start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \
         --resume "$CLAUDE_FREEHAND_SESSION" -- "$msg" || status=$?

@@ -77,6 +77,20 @@ class Meter(Sandbox):
         awake = self.line(self.meter(t, "c2", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base)}))
         self.assertNotIn("asleep", awake)
 
+    def test_says_how_busy_the_machine_is(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            json.dumps({"type": "user", "timestamp": start, "message": {"content": "task"}}),
+            assistant("m1", "c1", 10, 0, 0, 5, start)]) + "\n")
+        logs = self.tmp / "log"
+        logs.mkdir()
+        line = self.line(self.meter(t, "c1", {"CLAUDE_FREEHAND_LOG_DIR": str(logs)}))
+        self.assertRegex(line, r" · load \d+\.\d on \d+ cores$")
+        entry = json.loads((logs / "meter.log").read_text().splitlines()[-1])
+        self.assertIsInstance(entry["load"], float)
+        self.assertGreater(entry["cores"], 0)
+
     def test_cost_at_api_prices(self):
         start = datetime.now(timezone.utc).isoformat()
         t = self.tmp / "t.jsonl"

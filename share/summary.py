@@ -95,6 +95,31 @@ def brief(log) -> dict:
     return {"brief": task, "forked": "--fork-session" in args}
 
 
+def concurrency(started: str | None, workers: list) -> dict:
+    """How many workers ran at once, sampled each minute from the run's start to now: peak, mean, and the minutes with
+    none running. From each worker's own summary (its start and end); a worker without one counts until now."""
+    if not workers or not started:
+        return {}
+    try:
+        begin = datetime.strptime(started, "%Y-%m-%dT%H:%M:%S%z").timestamp()
+    except ValueError:
+        return {}
+    now, spans = time.time(), []
+    for w in workers:
+        try:
+            own = json.loads((Path(w.get("log") or "") / "summary.json").read_text(encoding="utf-8"))
+            a = datetime.strptime(own["started"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+            z = datetime.strptime(own["ended"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        spans.append((a, z))
+    if not spans:
+        return {}
+    counts = [sum(1 for a, z in spans if a <= t < z) for t in range(int(begin), int(now), 60)] or [0]
+    return {"workers_peak": max(counts), "workers_mean": round(sum(counts) / len(counts), 1),
+            "minutes_without_workers": sum(1 for c in counts if c == 0)}
+
+
 def summary(log: Path, ended: str) -> dict:
     launch = {}
     try:
@@ -128,6 +153,13 @@ def summary(log: Path, ended: str) -> dict:
     slept = family.asleep(launch.get("env") or {})
     if slept >= 60:
         out["asleep_min"] = round(slept / 60, 1)    # of the time from start to end, the computer was asleep this long
+    together = concurrency(launch.get("time"), workers)
+    if together:
+        out["concurrency"] = together
+    loads = [m["load"] for m in lines(log / "meter.log") if isinstance(m.get("load"), (int, float))]
+    if loads:
+        cores = next((m.get("cores") for m in lines(log / "meter.log") if m.get("cores")), None)
+        out["load"] = {"mean": round(sum(loads) / len(loads), 1), "peak": round(max(loads), 1), "cores": cores}
     if workers:
         out["workers"] = workers
     refused = [r for s in sessions for r in s.pop("refused", [])]
@@ -142,7 +174,8 @@ def summary(log: Path, ended: str) -> dict:
     checks = lines(log / "done.jsonl")
     if checks:
         out["done"] = {"command": checks[-1].get("command"), "passed": checks[-1].get("exit") == 0,
-                       "exits": [c.get("exit") for c in checks]}
+                       "exits": [c.get("exit") for c in checks],
+                       "minutes": [round(c["seconds"] / 60, 1) for c in checks if isinstance(c.get("seconds"), int)]}
     if None not in own:
         out["cost_usd"] = round(sum(own) + sum(w.get("cost_usd") or 0 for w in workers), 2)
         if workers:                    # cost_usd already holds them: this says how much, so no one adds them twice

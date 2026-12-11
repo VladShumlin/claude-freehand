@@ -43,6 +43,8 @@ class Done(Sandbox):
         task = calls[0][calls[0].index("-p") + 1]
         self.assertTrue(task.startswith("make ok.txt\n\nWhen this task ends, the framework runs `test -f ok.txt` in "))
         self.assertIn("at most 3 times", task)
+        self.assertIn("this session is paused, and the workers and jobs it left go on", task)
+        self.assertIn("you can also run it yourself, at any time", task)
         self.assertNotIn("test -f ok.txt", calls[0][calls[0].index("--system-prompt") + 1])   # forks keep the cache
 
     def test_a_failed_check_goes_back_to_the_same_session_until_it_passes(self):
@@ -53,17 +55,19 @@ class Done(Sandbox):
         for n, call in enumerate(calls[1:], start=1):
             self.assertEqual(call[call.index("--resume") + 1], session)
             self.assertEqual(call[-2], "--")
-            self.assertIn(f"exited 4 (time {n} of 3 it comes back)", call[-1])
+            self.assertIn(f"exited 4 after 0m 0s (time {n} of 3 it comes back)", call[-1])
             self.assertIn("ok.txt is missing", call[-1])
             self.assertIn("-p", call)
         self.assertEqual(self.summary()["done"]["exits"], [4, 4, 0])
+        self.assertEqual(self.summary()["done"]["minutes"], [0.0, 0.0, 0.0])
         self.assertTrue(self.summary()["done"]["passed"])
 
     def test_at_most_the_tries_given(self):
         proc, calls = self.launch("-p", "x", "--done", "false", "--done-tries", "1")
         self.assertEqual(len(calls), 2)
         self.assertIn("`false` still exits 1 after 1 times back", proc.stderr)
-        self.assertEqual(self.summary()["done"], {"command": "false", "passed": False, "exits": [1, 1]})
+        self.assertEqual(self.summary()["done"], {"command": "false", "passed": False, "exits": [1, 1],
+                                                  "minutes": [0.0, 0.0]})
         self.assertIn("`false` still failed", proc.stderr)
 
     def test_only_with_a_task_given_with_p(self):

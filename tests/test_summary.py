@@ -56,6 +56,36 @@ class Summary(Sandbox):
             else:
                 self.assertNotIn("asleep_min", data, name)
 
+    def test_how_many_workers_ran_at_once_and_the_load(self):
+        log = self.tmp / "log"
+        log.mkdir()
+        fmt = "%Y-%m-%dT%H:%M:%S%z"
+        now = time.time()
+        at = lambda minutes_ago: time.strftime(fmt, time.localtime(now - 60 * minutes_ago))
+        children = []
+        for name, (a, z) in {"w1": (10, 6), "w2": (8, 4)}.items():      # minutes ago: 10 to 6, and 8 to 4
+            wlog = self.tmp / name
+            wlog.mkdir()
+            (wlog / "summary.json").write_text(json.dumps({"started": at(a), "ended": at(z)}))
+            wrun = self.tmp / f"{name}-run"
+            wrun.mkdir()
+            (wrun / "ended").write_text("")
+            children.append({"session": name, "log": str(wlog), "run_dir": str(wrun)})
+        run = self.tmp / "run"
+        run.mkdir()
+        (run / "children.jsonl").write_text("".join(json.dumps(c) + "\n" for c in children))
+        (log / "launch.json").write_text(json.dumps({"session_id": "s1", "cwd": "/w", "time": at(12),
+                                                     "run_dir": str(run)}))
+        (log / "meter.log").write_text("".join(json.dumps(m) + "\n" for m in (
+            {"line": "x", "load": 2.0, "cores": 10}, {"line": "y", "load": 6.0, "cores": 10}, {"error": "z"})))
+        subprocess.run([sys.executable, str(ROOT / "share" / "summary.py"), str(log), "0"], env=self.env,
+                       capture_output=True, text=True, check=True)
+        data = json.loads((log / "summary.json").read_text())
+        self.assertEqual(data["concurrency"]["workers_peak"], 2)
+        self.assertEqual(data["concurrency"]["minutes_without_workers"], 6)    # the first 2 and the last 4 of 12
+        self.assertAlmostEqual(data["concurrency"]["workers_mean"], 0.7, delta=0.1)  # 8 worker-minutes in 12
+        self.assertEqual(data["load"], {"mean": 4.0, "peak": 6.0, "cores": 10})
+
     def test_cost_and_spent(self):
         project = self.home / ".claude" / "projects" / "-w"
         project.mkdir(parents=True)
