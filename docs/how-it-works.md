@@ -14,7 +14,7 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
 | **Memory, built-in skills, telemetry** | On | Off |
-| **Permissions** | Asks, or the mode you chose | No approval prompts by default (`--permission-mode` to change it), plus your `Bash(...)` rules applied to `bash` |
+| **Permissions** | Asks, or the mode you chose | No approval prompts by default (`--permission-mode` to change it), plus your `Bash(...)` rules applied to `bash`, deny rules also to [what a command runs indirectly](#deny-rules) |
 | **Secrets** | Visible to commands | `*KEY*`, `*SECRET*`, `*TOKEN*` variables removed from every command |
 | **Model** | Your choice | Your choice if it is Opus or stronger, else Opus; effort high |
 | **Kept** | | Your hooks, permissions and `env`; the project's settings, `CLAUDE.md` and `AGENTS.md` |
@@ -84,6 +84,34 @@ Your own switches:
   image files to the result, which is how the model sees a screenshot.
 - **A job**, something a command left running when it returned (ended with `&`), is recorded in the run folder's
   `jobs.jsonl`, with the ids and start times of its processes. The meter names it once when it ends.
+
+## Deny rules
+
+Claude Code applies your `Bash(...)` deny rules to the command as written. `bash` ([`share/deny.py`](../share/deny.py))
+applies them again before each command runs, to the command and to what it runs indirectly:
+
+- each simple command of a line (split at `;`, `&&`, `||`, `|`, `&`, `(`, `)` and new lines), a path such as `/bin/rm`
+  read as its name, `FOO=1` before it left out;
+- the command after a wrapper: `env`, `sudo`, `xargs`, `timeout N`, `nohup`, `nice`, `time`, `exec`, `command` and a
+  few more;
+- a shell's command string (`bash -c`, `sh -lc`, `zsh -c`), `eval`'s arguments, `$(…)` and backticks, and a heredoc fed
+  to a shell, each read as commands again, six levels deep;
+- an interpreter's inline code (`python3 -c`, `node -e`, `perl -e`, `ruby -e`, `php -r`, `osascript -e` and the like,
+  or a heredoc fed to one): each string literal is read as a command, and each bracketed list of literals as one
+  command's words (`subprocess.run(['rm', 'x'])`).
+
+The rules are those of your settings, the `--settings` you pass, and `.claude/settings.json` and
+`.claude/settings.local.json` from the session's folder up to its repository's root. They match as in Claude Code:
+`Bash(git push:*)` a prefix at a word boundary, `Bash(npm run *)` a pattern, `Bash(ls)` the whole command. A refused
+command does not run; its result begins `Permission for this action was denied. Reason: the deny rule Bash(rm:*)
+matches …` and names the command matched and how it was run (`run inside python3 -c`). `commands.log` records it,
+and `summary.json` counts it with Claude Code's refusals.
+
+**Not covered**, since it is not in the command's text: a script in a file that the command runs (`python3 f.py`,
+`bash x.sh`, `make`), code built at run time (a variable's value, text decoded or joined, `getattr`), programs that
+run commands of their own, aliases and functions from a shell's startup files, and other tools than `bash` (an MCP
+server's). A string literal in inline code that only looks like a denied command (`print('rm x')`) is refused too.
+It is a guard against mistakes, not a sandbox.
 
 ## The meter
 
