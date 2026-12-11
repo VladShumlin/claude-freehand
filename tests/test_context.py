@@ -134,7 +134,9 @@ class Context(Sandbox):
         out = subprocess.run(["python3", str(odd / "context.py"), "settings"], env=self.env, capture_output=True,
                              text=True, check=True)
         command = json.loads(out.stdout)["hooks"]["PostToolUse"][-1]["hooks"][0]["command"]
-        self.assertEqual(shlex.split(command), ["python3", str((odd / "meter.py").resolve())])
+        python, *rest = shlex.split(command)                              # the Python that wrote the settings
+        self.assertEqual(rest, [str((odd / "meter.py").resolve())])
+        self.assertTrue(os.path.basename(python).startswith("python3"), python)
 
     def test_a_failing_section_leaves_the_others(self):
         (self.repo / "AGENTS.md").write_text("root rules")

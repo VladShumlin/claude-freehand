@@ -24,13 +24,21 @@ while [ -L "$src" ]; do      # the installer links this file into a bin director
   case "$src" in /*) ;; *) src="$dir/$src" ;; esac
 done
 root="$(cd -P "$(dirname "$src")/.." && pwd)"
+# Python 3.14 or newer runs every helper and hook: CLAUDE_FREEHAND_PYTHON, else the first such python3 on PATH.
+py=""
+for c in ${CLAUDE_FREEHAND_PYTHON:+"$CLAUDE_FREEHAND_PYTHON"} python3 python3.15 python3.14; do
+  c="$(command -v "$c" 2>/dev/null)" || continue
+  "$c" -c 'import sys; sys.exit(sys.version_info < (3, 14))' 2>/dev/null && { py="$c"; break; }
+done
+[ -n "$py" ] || { echo "claude-freehand: needs Python 3.14 or newer (python3 on PATH, or CLAUDE_FREEHAND_PYTHON)" >&2; exit 2; }
+export CLAUDE_FREEHAND_PYTHON="$py"
 
 if [ "${1-}" = mcp ]; then
   shift
-  exec python3 "$root/share/mcp.py" "$@"
+  exec "$py" "$root/share/mcp.py" "$@"
 fi
 if [ "${1-}" = undo ]; then
-  exec python3 "$root/share/snapshot.py" "$@"
+  exec "$py" "$root/share/snapshot.py" "$@"
 fi
 if [ "${1-}" = --report ]; then
   if [ -z "${CLAUDE_FREEHAND_LOG_DIR-}" ]; then
@@ -38,21 +46,21 @@ if [ "${1-}" = --report ]; then
     exit 2
   fi
   shift
-  python3 -c 'import json,sys,time;open(sys.argv[1],"a").write(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+  "$py" -c 'import json,sys,time;open(sys.argv[1],"a").write(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "problem":" ".join(sys.argv[2:])})+"\n")' "$CLAUDE_FREEHAND_LOG_DIR/problems.jsonl" "$@"
   echo "recorded in $CLAUDE_FREEHAND_LOG_DIR/problems.jsonl; the run's summary lists it"
   exit 0
 fi
 if [ "${1-}" = --history ]; then
   shift
-  exec python3 "$root/share/history.py" "$PWD" "$@"
+  exec "$py" "$root/share/history.py" "$PWD" "$@"
 fi
 if [ "${1-}" = --wait ]; then
   if [ -z "${CLAUDE_FREEHAND_RUN_DIR-}" ]; then
     echo "claude-freehand --wait: it waits for a run's workers and jobs, so it runs from that run's commands" >&2
     exit 2
   fi
-  exec python3 "$root/share/family.py" wait "$CLAUDE_FREEHAND_RUN_DIR" "${2-100}"
+  exec "$py" "$root/share/family.py" wait "$CLAUDE_FREEHAND_RUN_DIR" "${2-100}"
 fi
 
 print=0; model=""; effort=0; level=""; mode=0; pmode=""; resumed=0; forked=0; named=0; prev=""
@@ -133,7 +141,7 @@ if [ -n "$done_cmd" ]; then
   set -- "${new[@]}"
 fi
 # A run started from another's commands inherits its deadline, unless its own is earlier.
-deadline="$(python3 "$root/share/family.py" deadline "$due")" || exit 2
+deadline="$("$py" "$root/share/family.py" deadline "$due")" || exit 2
 if [ -n "$deadline" ]; then export CLAUDE_FREEHAND_DEADLINE="${deadline%%$'\t'*}"; fi
 
 # Started from the commands of another run, this run is its worker: it registers there once its own folders exist.
@@ -144,7 +152,7 @@ unset CLAUDE_FREEHAND_LOG_DIR       # the parent's: this run's commands log to i
 if [ -n "$parent_run" ]; then export CLAUDE_FREEHAND_PARENT_RUN_DIR="$parent_run"; else
   unset CLAUDE_FREEHAND_PARENT_RUN_DIR; fi
 
-run_id="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+run_id="$("$py" -c 'import uuid;print(uuid.uuid4())')"
 tmp="${TMPDIR:-/tmp}"; tmp="${tmp%/}"
 # The run's own folder (handoff, meter markers), and a read-only copy of share/ apart from it with the settings, so the
 # hooks keep the code they started with while the checkout changes and are not in a folder the model is told to write
@@ -156,13 +164,13 @@ date +%s > "$run_dir/started"
 git rev-parse -q --verify HEAD > "$run_dir/start-head" 2> /dev/null || rm -f "$run_dir/start-head"
 share="$(mktemp -d "$tmp/claude-freehand-share.XXXXXX")"
 cp -R "$root/share/." "$share"
-python3 "$share/context.py" settings ${given[@]+"${given[@]}"} > "$share/settings.json"
+"$py" "$share/context.py" settings ${given[@]+"${given[@]}"} > "$share/settings.json"
 chmod -R a-w "$share"
 log=""; finished=""
 launcher=claude-freehand; command -v claude-freehand > /dev/null || launcher="$root/bin/claude-freehand"
 # summary.json when the launcher ends, also when it is stopped by a signal; then `ended`, which a parent run reads
-trap '[ -z "$log" ] || python3 "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true
-[ -z "$log" ] || python3 "$share/summary.py" tell "$log" || true
+trap '[ -z "$log" ] || "$py" "$share/summary.py" "$log" "${finished:-signal}" > /dev/null 2>&1 || true
+[ -z "$log" ] || "$py" "$share/summary.py" tell "$log" || true
 touch "$run_dir/ended" 2> /dev/null || true' EXIT
 # Stopped by a signal, the run stops what it started: its claude, and the workers and jobs its commands left running.
 # A run that ends by itself leaves them, as a command's job goes on after the command.
@@ -174,7 +182,7 @@ on_signal() {
     for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$child" 2> /dev/null || break; sleep 0.5; done
     kill -KILL "$child" 2> /dev/null || true
   fi
-  python3 "$share/family.py" stop "$run_dir" > /dev/null 2>&1 || true
+  "$py" "$share/family.py" stop "$run_dir" > /dev/null 2>&1 || true
   exit "$1"
 }
 trap 'on_signal 143' TERM
@@ -209,7 +217,7 @@ unset CLAUDE_FREEHAND_FORKED_AT
 [ "$forked" = 1 ] && export CLAUDE_FREEHAND_FORKED_AT="$(date +%s)"
 session="$run_id"
 if [ "$resumed" = 1 ]; then
-  session="$(python3 - "$PWD" "$@" <<'PY'
+  session="$("$py" - "$PWD" "$@" <<'PY'
 import glob, os, re, sys
 cwd, args = sys.argv[1], sys.argv[2:]
 flags = ("--session-id",) if "--fork-session" in args else ("--resume", "-r", "--session-id")
@@ -233,7 +241,7 @@ fi
 export CLAUDE_FREEHAND_SESSION="$session" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
   CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
 # The time the computer sleeps during the run is counted from this base (family.py asleep).
-export CLAUDE_FREEHAND_AWAKE_BASE="$(python3 "$root/share/family.py" awake-base)"
+export CLAUDE_FREEHAND_AWAKE_BASE="$("$py" "$root/share/family.py" awake-base)"
 prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
 prompt+="one JSON object per line. \`$launcher --history <words>\` prints, newest first, the messages of the "
 prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line. "
@@ -275,7 +283,7 @@ if [ "$CLAUDE_FREEHAND_PROGRESS" = 1 ]; then
   prompt+="from you for a while, the meter line says so."
 fi
 # What bash can reach is described, never prescribed, and only when it is there.
-extra="$(python3 "$share/context.py" prompt 2>/dev/null || true)"
+extra="$("$py" "$share/context.py" prompt 2>/dev/null || true)"
 [ -n "$extra" ] && prompt+=$'\n\n'"$extra"
 # A run started from another's commands runs its model unless given one: a fork on another model would read nothing
 # of the conversation it copies from the prompt cache. Otherwise user settings are left out, so the model chosen
@@ -284,7 +292,7 @@ if [ -z "$model" ]; then
   if [ -n "$parent_run" ] && [ -n "${CLAUDE_FREEHAND_MODEL-}" ]; then
     m="$CLAUDE_FREEHAND_MODEL"
   else
-    m="$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
+    m="$("$py" -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
 .get("model",""))' 2>/dev/null || true)"
     if [ -z "$m" ] || weak "$m"; then m=opus; fi
   fi
@@ -311,7 +319,7 @@ if [ -n "$deadline" ]; then
 fi
 
 # For evals: CLAUDE_FREEHAND_DROP names paragraphs or sentences of this prompt to leave out (share/drop.py lists them).
-[ -n "${CLAUDE_FREEHAND_DROP-}" ] && prompt="$(printf '%s' "$prompt" | python3 "$share/drop.py")"
+[ -n "${CLAUDE_FREEHAND_DROP-}" ] && prompt="$(printf '%s' "$prompt" | "$py" "$share/drop.py")"
 
 defaults=()
 [ -z "$model" ] && defaults+=(--model "$m")
@@ -337,10 +345,10 @@ export TMPDIR="${TMPDIR:-/tmp}" MCP_TOOL_TIMEOUT="${MCP_TOOL_TIMEOUT-90000000}"
 if [ -n "$log" ]; then
   printf '%s\n' "$prompt" > "$log/prompt.txt"
   # the settings without the values of their env, which may hold keys
-  python3 -c 'import json,sys;s=json.load(open(sys.argv[1]));s.get("env") and s.update(env={k:"…" for k in s["env"]})
+  "$py" -c 'import json,sys;s=json.load(open(sys.argv[1]));s.get("env") and s.update(env={k:"…" for k in s["env"]})
 print(json.dumps(s,indent=1))' "$share/settings.json" > "$log/settings.json"
   CF_PARENT="$parent_run" CF_PARENT_SESSION="$parent_session" CF_PARENT_LOG="$parent_log" \
-  python3 - "$log/launch.json" "$PWD" "$session" "$run_dir" "$share" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
+  "$py" - "$log/launch.json" "$PWD" "$session" "$run_dir" "$share" ${defaults[@]+"${defaults[@]}"} -- "$@" <<'PY'
 import json, os, sys, time
 path, cwd, session, run_dir, share = sys.argv[1:6]
 rest = sys.argv[6:]
@@ -356,10 +364,10 @@ json.dump(out, open(path, "w"), indent=1)
 PY
 fi
 if [ -n "$parent_run" ] && [ -d "$parent_run" ]; then
-  python3 "$share/family.py" register "$parent_run" "$run_dir" "$session" "$log" "$PWD" $$ 2> /dev/null || true
+  "$py" "$share/family.py" register "$parent_run" "$run_dir" "$session" "$log" "$PWD" $$ 2> /dev/null || true
 fi
 # One tool, share/shell.py's bash, in place of Claude Code's own.
-shell="$(python3 -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":"python3",
+shell="$("$py" -c 'import json,sys;print(json.dumps({"mcpServers":{"freehand":{"command":sys.executable,
 "args":sys.argv[1:]}}}))' "$share/shell.py" "$PWD")"
 base=(--system-prompt "$prompt" --tools "" --mcp-config "$shell" --strict-mcp-config --setting-sources project,local
   --settings "$share/settings.json")
@@ -410,16 +418,16 @@ while :; do
   next=""
   if [ -f "$run_dir/handoff" ]; then next="$(cat "$run_dir/handoff")"; rm -f "$run_dir/handoff"; fi
   if [ -n "$next" ] && [ -n "$cap" ]; then
-    left="$(python3 -c 'import sys;print(max(0,round(float(sys.argv[1])-float(sys.argv[2]),4)))' "$cap" \
-      "$(python3 "$share/summary.py" spent "${ids[@]}")")"
+    left="$("$py" -c 'import sys;print(max(0,round(float(sys.argv[1])-float(sys.argv[2]),4)))' "$cap" \
+      "$("$py" "$share/summary.py" spent "${ids[@]}")")"
     if [ "$left" = 0 ]; then echo "claude-freehand: the \$$cap budget is spent; no new session." >&2; next=""
     else budget=(--max-budget-usd "$left"); fi
   fi
   if [ -n "$next" ]; then
     from="$CLAUDE_FREEHAND_SESSION"
-    CLAUDE_FREEHAND_SESSION="$(python3 -c 'import uuid;print(uuid.uuid4())')"
+    CLAUDE_FREEHAND_SESSION="$("$py" -c 'import uuid;print(uuid.uuid4())')"
     ids+=("$CLAUDE_FREEHAND_SESSION")
-    [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    [ -n "$log" ] && "$py" -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "from":sys.argv[1],"to":sys.argv[2],"message":sys.argv[3]}))' \
       "$from" "$CLAUDE_FREEHAND_SESSION" "$next" >> "$log/handoffs.log"
     status=0
@@ -430,7 +438,7 @@ while :; do
   if [ -n "$done_cmd" ]; then
     code=0
     bash -c "$done_cmd" > "$run_dir/done.out" 2>&1 < /dev/null || code=$?
-    [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    [ -n "$log" ] && "$py" -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "command":sys.argv[1],"exit":int(sys.argv[2])}))' "$done_cmd" "$code" >> "$log/done.jsonl"
     if [ "$code" != 0 ]; then
       tried=$((tried + 1))
@@ -438,7 +446,7 @@ while :; do
         echo "claude-freehand: \`$done_cmd\` still exits $code after $done_tries times back; the run ends." >&2
         break
       fi
-      msg="$(python3 -c 'import sys
+      msg="$("$py" -c 'import sys
 text = open(sys.argv[1], errors="replace").read().splitlines()[-60:]
 print(f"`{sys.argv[2]}` exited {sys.argv[3]} (time {sys.argv[4]} of {sys.argv[5]} it comes back). The last lines of "
       "its output:\n\n```\n" + "\n".join(text) + "\n```")' \
@@ -457,7 +465,7 @@ print(f"`{sys.argv[2]}` exited {sys.argv[3]} (time {sys.argv[4]} of {sys.argv[5]
       timed=1
       msg="This session ended at $(date +%H:%M), $(((end - now) / 60)) min before the run's deadline"
       msg+=" (${deadline#*$'\t'}). The next reply without a tool call ends the run."
-      [ -n "$log" ] && python3 -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+      [ -n "$log" ] && "$py" -c 'import json,sys,time;print(json.dumps({"time":time.strftime("%Y-%m-%dT%H:%M:%S%z"),
 "left_s":int(sys.argv[1])}))' "$((end - now))" >> "$log/time-left.jsonl"
       status=0
       start "${base[@]}" ${defaults[@]+"${defaults[@]}"} ${kept[@]+"${kept[@]}"} ${budget[@]+"${budget[@]}"} \

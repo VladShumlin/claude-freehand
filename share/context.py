@@ -215,11 +215,11 @@ def settings(extra=()) -> dict:
         out = merged(out, given(value))
     hooks = {event: [for_bash(e) for e in entries] for event, entries in (out.get("hooks") or {}).items()
              if isinstance(entries, list)}
-    hooks.setdefault("PostToolUse", []).append({"matcher": BASH, "hooks": [run("python3", HERE / "meter.py")]})
+    hooks.setdefault("PostToolUse", []).append({"matcher": BASH, "hooks": [run(sys.executable, HERE / "meter.py")]})
     hooks.setdefault("Stop", []).append({"hooks": [run(HERE / "handoff-hook")]})
     # undo: the files before and after each turn
-    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [run("python3", HERE / "snapshot.py", "begin")]})
-    hooks["Stop"].append({"hooks": [run("python3", HERE / "snapshot.py", "end")]})
+    hooks.setdefault("UserPromptSubmit", []).append({"hooks": [run(sys.executable, HERE / "snapshot.py", "begin")]})
+    hooks["Stop"].append({"hooks": [run(sys.executable, HERE / "snapshot.py", "end")]})
     out["hooks"] = hooks
     return out
 

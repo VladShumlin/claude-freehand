@@ -14,7 +14,7 @@ in the pull request: what the model could not otherwise know.
 ## Checks
 
 ```bash
-python3 -m unittest discover -s tests
+python3.14 -m unittest discover -s tests
 bash -n bin/claude-freehand install.sh uninstall.sh share/handoff-hook
 python3 evals/run.py            # when the change can alter what the agent does
 python3 evals/bench.py          # when a change claims to make it faster, cheaper or better
@@ -40,6 +40,6 @@ slow one can be diagnosed.
 
 ## Style
 
-- Standard library only (Python 3.9+, bash 3.2, which macOS ships).
+- Standard library only (Python 3.14+; bash 3.2, which macOS ships).
 - Code lines of at most 120 characters (Markdown is not wrapped by that rule). Comments say why, not what.
 - Numbers in the docs come from `evals/` or a run you can describe: what task, which model, how many runs.

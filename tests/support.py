@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,7 @@ class Sandbox(unittest.TestCase):
         self.bin.mkdir()
         self.log = self.tmp / "claude-call.json"
         self.write_exe("claude", STUB)
+        (self.bin / "python3").symlink_to(sys.executable)              # the runs' Python is the one running the tests
         self.env = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "STUB_LOG": str(self.log),
                     "TMPDIR": str(self.tmp)}
 

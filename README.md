@@ -6,7 +6,7 @@
 A short prompt, the shell, a meter, and every decision left to the model.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue)
+![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-blue)
 ![macOS | Linux](https://img.shields.io/badge/os-macOS%20%7C%20Linux-lightgrey)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 
@@ -29,7 +29,7 @@ it was compared with. `claude-freehand` brings that to Claude Code without patch
 
 ## Install
 
-**You need** Claude Code (signed in, with access to Opus), macOS or Linux with `bash`, and Python 3.9 or newer.
+**You need** Claude Code (signed in, with access to Opus), macOS or Linux with `bash`, and Python 3.14 or newer (as `python3` or `python3.14` on PATH, or named by `CLAUDE_FREEHAND_PYTHON`).
 Nothing to `pip install`.
 
 ```bash

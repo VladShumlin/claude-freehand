@@ -8,7 +8,11 @@ bin="${BIN_DIR:-$HOME/.local/bin}"
 command -v claude >/dev/null || {
   echo "Claude Code (the claude command) is not on PATH: https://claude.com/claude-code" >&2; exit 1
 }
-command -v python3 >/dev/null || { echo "python3 is not on PATH" >&2; exit 1; }
+ok=""
+for c in ${CLAUDE_FREEHAND_PYTHON:+"$CLAUDE_FREEHAND_PYTHON"} python3 python3.15 python3.14; do
+  command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(sys.version_info < (3, 14))' 2>/dev/null && { ok=1; break; }
+done
+[ -n "$ok" ] || { echo "Python 3.14 or newer is not on PATH (as python3, python3.14 and up, or CLAUDE_FREEHAND_PYTHON)" >&2; exit 1; }
 mkdir -p "$bin"
 for cmd in claude-freehand; do
   target="$bin/$cmd"
