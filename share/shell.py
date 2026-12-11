@@ -25,11 +25,9 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import deny  # noqa: E402
 import family  # noqa: E402
 
 DEFAULT_S, MAX_S = 120, 86400
-summary_denied = "Permission for this action was denied"     # share/summary.py's DENIED
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 TOOL = {
@@ -88,44 +86,10 @@ def send(message: dict) -> None:
         sys.stdout.flush()
 
 
-# An output this long gets a line naming the file that keeps it whole; a shorter one looks as it always did.
-LONG_LINES, LONG_CHARS = 100, 8000
-counter = iter(range(1, 1 << 62))
-
-
-def kept_file(env: dict):
-    """The file a command's output goes to: in the run folder's outputs/, kept as long as the run folder, so an output
-    can be read again without running its command again; a temporary file without a run folder."""
-    run_dir = env.get("CLAUDE_FREEHAND_RUN_DIR")
-    if run_dir and os.path.isdir(run_dir):
-        try:
-            folder = os.path.join(run_dir, "outputs")
-            os.makedirs(folder, exist_ok=True)
-            with write_lock:
-                n = next(counter)
-            return open(os.path.join(folder, f"{os.getpid()}-{n:04d}.txt"), "w+b")
-        except OSError:
-            pass
-    return tempfile.TemporaryFile()
-
-
-def record_size(env: dict, chars: int) -> None:
-    """outputs/sizes.jsonl in the run folder: each output's size and session, for the meter and the run's summary."""
-    run_dir = env.get("CLAUDE_FREEHAND_RUN_DIR")
-    if not run_dir or not os.path.isdir(os.path.join(run_dir, "outputs")):
-        return
-    line = json.dumps({"session": env.get("CLAUDE_FREEHAND_SESSION"), "chars": chars}) + "\n"
-    try:
-        with write_lock, open(os.path.join(run_dir, "outputs", "sizes.jsonl"), "a", encoding="utf-8") as f:
-            f.write(line)
-    except OSError:
-        pass
-
-
 def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True) -> tuple:
     """Output, then the exit code, or None when the command was stopped at its time limit; and whether something it
-    started goes on after it returned (a job). A long output ends with a line naming the file that keeps it whole."""
-    with kept_file(env) as out:
+    started goes on after it returned (a job)."""
+    with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen(argv(command, env), cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         running.add(proc.pid)
@@ -147,18 +111,12 @@ def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True
             running.discard(proc.pid)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
-        path = out.name if isinstance(out.name, str) else None
-    record_size(env, len(text))
-    if path and not text:
-        os.remove(path)
     if code is not None:
         end = f"[exit {code}]"
     elif given:
         end = f"[stopped after {timeout_s} s]"
     else:   # the model may not know the limit was one it could have set
         end = f"[stopped after {timeout_s} s, the limit when timeout_s is left out; it can be up to {MAX_S}]"
-    if path and (text.count("\n") > LONG_LINES or len(text) > LONG_CHARS):
-        end += f" [output kept whole in {path}: {text.count(chr(10)) + (not text.endswith(chr(10)))} lines]"
     return text + ("" if not text or text.endswith("\n") else "\n") + end, code, job
 
 
@@ -202,15 +160,6 @@ def call(folder: str, request: dict, env: dict) -> None:
     except (TypeError, ValueError):
         timeout_s, given = DEFAULT_S, False
     command, started = str(args.get("command") or ""), time.monotonic()
-    try:
-        why = deny.refused(folder, command)
-    except Exception:                                      # a rule that cannot be read refuses nothing
-        why = None
-    if why:     # worded as Claude Code words a refusal, so the run's summary counts it with the others
-        log({"refused": why, "command": command[:500]})
-        send({"jsonrpc": "2.0", "id": request["id"], "result": {"isError": True, "content": [
-            {"type": "text", "text": f"{summary_denied}. Reason: {why}. The command did not run."}]}})
-        return
     try:
         text, code, job = run(folder, command, timeout_s, env, given)
         log({"seconds": round(time.monotonic() - started, 1), "exit": None if code is None else int(code),

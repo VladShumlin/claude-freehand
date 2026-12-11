@@ -39,8 +39,7 @@ class Table(unittest.TestCase):
                "input_tokens": 500_000, "api_usd": 1.0, "to_90": {"seconds": 120, "tokens": 200_000},
                "stopped": "by itself"}
         text = bench.graded_table([row], ["claude-freehand"])
-        self.assertIn("**0.90** (best 0.95) · 90% of it at 120 s, 200K · 300 s · 500K in · $1.00 · 1 run · "
-                      "stopped by itself", text)
+        self.assertIn("**0.90** (best 0.95) · 90% of it at 120 s, 200K · 300 s · 500K in · stopped by itself", text)
         self.assertIn("| **mean quality** | **0.90**", text)
 
 

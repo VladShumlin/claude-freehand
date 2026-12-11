@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import family  # noqa: E402
-from meter import cost, output_in_context, output_produced  # noqa: E402
+from meter import cost  # noqa: E402
 
 
 def lines(path: Path) -> list:
@@ -42,14 +42,13 @@ def session(sid: str, since: float = 0.0) -> dict:
     out = {"id": sid, "transcript": str(found[0]) if found else None}
     if not found:
         return out
-    usage, models, times, refused, records = {}, {}, [], [], []
+    usage, models, times, refused = {}, {}, [], []
     for rec in lines(found[0]):
         if since and rec.get("timestamp") and stamp(rec["timestamp"]) < since:
             continue
         if rec.get("timestamp"):
             times.append(stamp(rec["timestamp"]))
         refused += refusals(rec)
-        records.append(rec)
         msg = rec.get("message") if rec.get("type") == "assistant" else None
         if isinstance(msg, dict) and msg.get("usage") and msg.get("id"):
             usage[msg["id"]] = msg["usage"]
@@ -64,7 +63,6 @@ def session(sid: str, since: float = 0.0) -> dict:
                context_end=size[-1] if size else 0,
                cost_usd=None if None in costs else round(sum(costs), 2),
                minutes=round((max(times) - min(times)) / 60, 1) if times else 0)
-    out["output_in_context_chars"] = output_in_context(records)
     if refused:
         out["refused"] = refused
     return out
@@ -84,7 +82,7 @@ def refusals(rec: dict) -> list:
         text = parts if isinstance(parts, str) else " ".join(
             b.get("text", "") for b in parts or [] if isinstance(b, dict))
         if text.startswith(DENIED):
-            found = re.search(r"Reason: (.*?)(?:\.(?:\s|$)|\n|$)", text)
+            found = re.search(r"Reason: ([^.\n]*)", text)
             out.append(found.group(1).strip() if found else "denied")
     return out
 
@@ -131,7 +129,7 @@ def summary(log: Path, ended: str) -> dict:
     except (OSError, ValueError):
         pass
     ids = [launch.get("session_id") or log.name] + [h.get("to") for h in lines(log / "handoffs.log") if h.get("to")]
-    commands = [c for c in lines(log / "commands.log") if not c.get("refused")]    # refused: never ran
+    commands = lines(log / "commands.log")
     forked = float(launch.get("env", {}).get("CLAUDE_FREEHAND_FORKED_AT") or 0)
     sessions = [session(s, forked if i == 0 else 0.0) for i, s in enumerate(ids)]
     run_dir = launch.get("run_dir")
@@ -148,10 +146,6 @@ def summary(log: Path, ended: str) -> dict:
                          "failed": sum(1 for c in commands if c.get("exit") not in (0, None)),
                          "stopped_at_limit": sum(1 for c in commands if c.get("exit") is None),
                          "left_running": sum(1 for c in commands if c.get("left_running"))}}
-    produced = output_produced(run_dir)
-    if produced:      # every command's output, and how much of it reached the context, in characters
-        out["command_output"] = {"chars": produced, "in_context_chars": sum(s.get("output_in_context_chars") or 0
-                                                                            for s in sessions)}
     if launch.get("parent"):
         out["parent"] = launch["parent"]
     if (launch.get("env") or {}).get("CLAUDE_FREEHAND_DEADLINE"):

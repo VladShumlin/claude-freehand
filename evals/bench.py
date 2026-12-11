@@ -36,18 +36,11 @@ decision, and the table shows where each arm stopped and what it reached.
   routing    route support tickets to teams, scored on tickets it never saw
   tour       the shortest round trip through 600 stops
 A task is a folder in evals/bench: repo/ copied in, or make.py writing it, and grade.py.
-
-With --reps N each task runs N times per arm, and a cell gives the pass count (2/3 solved) and, for seconds, input
-tokens and dollars, the median of the runs with the range beside it: 31 s (25-48). A run that failed (an agent error,
-a non-zero exit, a time cap, no tokens, or a crash of the bench itself) counts as a run that did not pass and is named
-in the cell (1 failed: time cap); what it spent counts in the medians, and a crash, which has no numbers, shows as -
-when no run has any. The "all" row adds up the medians of each task. The results JSON keeps every run as it came ("rows") next to these figures ("summary").
 """
 import argparse
 import json
 import os
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
@@ -159,39 +152,7 @@ def grade(task, folder):
         return {"quality": 0.0, "checks": failed} if task in GRADED else failed
 
 
-def failure(r):
-    """Why a finished run does not count as one that worked, or None."""
-    if r.result.get("is_error"):
-        return "agent error"
-    if r.capped:
-        return r.capped
-    if getattr(r, "returncode", 0):
-        return f"exit {r.returncode}"
-    if not r.tokens and not r.summary()["input_tokens"]:
-        return "no tokens"
-    return None
-
-
-def crashed(task, arm, rep, error):
-    """The row of a run the bench could not finish: kept and counted as failed, with no numbers."""
-    row = {"task": task, "covers": COVERS[task], "arm": arm, "rep": rep, "failed": f"crashed: {error}"[:300],
-           "not_local": [], "seconds": None, "input_tokens": None, "output_tokens": None, "api_usd": None,
-           "is_error": True, "stderr": None}
-    if task in GRADED:
-        return {**row, "graded": True, "quality": 0.0, "best": 0.0, "curve": [], "to_90": None, "stopped": "crashed",
-                "checks": [], "measure": None}
-    return {**row, "solved": False, "checks_passed": 0, "checks": 0,
-            "details": [["run finished", False, row["failed"]]]}
-
-
 def one(task, arm, rep, model):
-    try:
-        return run_one(task, arm, rep, model)
-    except Exception as e:        # one broken run must not take the others' results with it
-        return crashed(task, arm, rep, f"{type(e).__name__}: {e}")
-
-
-def run_one(task, arm, rep, model):
     base = Path(tempfile.mkdtemp(prefix=f"cf-bench-{task}-{arm}-"))
     footprint = cleanup.Run(base).register()
     try:
@@ -202,12 +163,12 @@ def run_one(task, arm, rep, model):
         snaps = Snapshots(work, base / "snapshots") if task in GRADED else None
         r = ev.agent(arm, work, tmp, TASKS[task], model, footprint, CAP_S, None, tick=snaps)
         row = {"task": task, "covers": COVERS[task], "arm": arm, "rep": rep,
-               "not_local": project.stayed_local(r, work, tmp), **r.summary(), "failed": failure(r),
+               "not_local": project.stayed_local(r, work, tmp), **r.summary(),
                "stderr": r.stderr if not r.events else None}
         if not snaps:
             checks = grade(task, work)
             passed = sum(1 for c in checks if c[1])
-            return {**row, "solved": passed == len(checks) and not row["failed"],
+            return {**row, "solved": passed == len(checks) and not r.result.get("is_error") and not r.capped,
                     "checks_passed": passed, "checks": len(checks), "details": checks}
         with GRADE_LOCK:
             final = grade(task, work)
@@ -237,63 +198,14 @@ def shared_failures(every):
     return out
 
 
-def spread(rows, f):
-    """{"median", "min", "max", "n"} of f over the runs that have a value, or None."""
-    vals = [v for v in (f(r) for r in rows) if v is not None]
-    if not vals:
-        return None
-    return {"median": statistics.median(vals), "min": min(vals), "max": max(vals), "n": len(vals)}
-
-
-def show(st, scale=1, form="{:.0f}", unit=""):
-    """A median with its range, when the runs differ: 31 s (25-48)."""
-    if not st:
-        return "–"
-    m, lo, hi = (form.format(st[k] / scale) for k in ("median", "min", "max"))
-    return f"{m}{unit}" + (f" ({lo}-{hi})" if lo != hi else "")
-
-
-def failures(rs):
-    bad = [r["failed"] for r in rs if r.get("failed")]
-    return f" · {len(bad)} failed: {', '.join(sorted(set(bad)))[:120]}" if bad else ""
-
-
-def cell_numbers(rs):
-    return (f"{show(spread(rs, lambda r: r['seconds']), unit=' s')} · "
-            f"{show(spread(rs, lambda r: r['input_tokens']), 1000, unit='K')} in · "
-            f"${show(spread(rs, lambda r: r['api_usd']), form='{:.2f}')}")
-
-
-def summary(rows):
-    """Per task and arm: runs, passes, failures and the spread of each number, for the results JSON."""
-    out = []
-    for t, a in dict.fromkeys((r["task"], r["arm"]) for r in rows):
-        rs = [r for r in rows if r["task"] == t and r["arm"] == a]
-        s = {"task": t, "arm": a, "runs": len(rs), "failed": sum(bool(r.get("failed")) for r in rs),
-             **{k: spread(rs, lambda r, k=k: r.get(k)) for k in ("seconds", "input_tokens", "api_usd")}}
-        if rs[0].get("graded"):
-            s["quality"] = spread(rs, lambda r: r["quality"])
-        else:
-            s["solved"] = sum(r["solved"] for r in rs)
-        out.append(s)
-    return out
-
-
-def totals(rows, a):
-    """An arm's typical whole run: the medians of its tasks added up."""
-    tasks = list(dict.fromkeys(r["task"] for r in rows if r["arm"] == a))
-
-    def total(f):
-        meds = [spread([r for r in rows if r["arm"] == a and r["task"] == t], f) for t in tasks]
-        return sum(m["median"] for m in meds if m)
-
-    return (f"{total(lambda r: r['seconds']):.0f} s · {total(lambda r: r['input_tokens']) / 1000:.0f}K in · "
-            f"${total(lambda r: r['api_usd']):.2f} at API prices")
-
-
 def graded_table(rows, arms):
     tasks = list(dict.fromkeys(r["task"] for r in rows))
     out = ["| Graded task | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+
+    def mean(rs, f):
+        vals = [f(r) for r in rs if f(r) is not None]
+        return sum(vals) / len(vals) if vals else None
+
     for t in tasks:
         cells = []
         for a in arms:
@@ -301,18 +213,19 @@ def graded_table(rows, arms):
             if not rs:
                 cells.append("")
                 continue
-            s90 = spread(rs, lambda r: r["to_90"] and r["to_90"]["seconds"])
-            k90 = spread(rs, lambda r: r["to_90"] and r["to_90"]["tokens"])
-            stopped = ", ".join(sorted({str(r["stopped"]) for r in rs}))
-            cells.append(f"**{show(spread(rs, lambda r: r['quality']), form='{:.2f}')}** "
-                         f"(best {show(spread(rs, lambda r: r['best']), form='{:.2f}')}) · "
-                         + (f"90% of it at {s90['median']:.0f} s, {k90['median'] / 1000:.0f}K · " if s90 else "")
-                         + f"{cell_numbers(rs)} · {len(rs)} run{'s' * (len(rs) > 1)} · "
-                         f"stopped {stopped}{failures(rs)}")
+            s90 = mean(rs, lambda r: r["to_90"] and r["to_90"]["seconds"])
+            k90 = mean(rs, lambda r: r["to_90"] and r["to_90"]["tokens"])
+            stopped = ", ".join(sorted({r["stopped"] for r in rs}))
+            cells.append(f"**{mean(rs, lambda r: r['quality']):.2f}** (best {mean(rs, lambda r: r['best']):.2f}) · "
+                         + (f"90% of it at {s90:.0f} s, {k90 / 1000:.0f}K · " if s90 is not None else "")
+                         + f"{mean(rs, lambda r: r['seconds']):.0f} s · "
+                         f"{mean(rs, lambda r: r['input_tokens']) / 1000:.0f}K in · stopped {stopped}")
         out.append(f"| {t} | " + " | ".join(cells) + " |")
     out.append("| **mean quality** | " + " | ".join(
-        f"**{statistics.mean(r['quality'] for r in rows if r['arm'] == a):.2f}** · {totals(rows, a)}"
-        if any(r["arm"] == a for r in rows) else "" for a in arms) + " |")
+        f"**{mean([r for r in rows if r['arm'] == a], lambda r: r['quality']):.2f}** · "
+        f"{sum(r['seconds'] for r in rows if r['arm'] == a):.0f} s · "
+        f"{sum(r['input_tokens'] for r in rows if r['arm'] == a) / 1000:.0f}K in · "
+        f"${sum(r['api_usd'] or 0 for r in rows if r['arm'] == a):.2f} at API prices" for a in arms) + " |")
     return "\n".join(out)
 
 
@@ -328,11 +241,15 @@ def table(rows, arms):
                 continue
             solved = sum(r["solved"] for r in rs)
             checks = f"{sum(r['checks_passed'] for r in rs)}/{sum(r['checks'] for r in rs)}"
-            cells.append(f"{solved}/{len(rs)} solved · {checks} checks · {cell_numbers(rs)}{failures(rs)}")
+            secs = sum(r["seconds"] for r in rs) / len(rs)
+            tok = sum(r["input_tokens"] for r in rs) / len(rs)
+            cells.append(f"{solved}/{len(rs)} solved · {checks} checks · {secs:.0f} s · {tok / 1000:.0f}K in")
         out.append(f"| {t} [{COVERS[t]}] | " + " | ".join(cells) + " |")
     out.append("| **all** | " + " | ".join(
         f"**{sum(r['solved'] for r in rows if r['arm'] == a)}/{sum(1 for r in rows if r['arm'] == a)} solved · "
-        f"{totals(rows, a)}**" for a in arms) + " |")
+        f"{sum(r['seconds'] for r in rows if r['arm'] == a):.0f} s · "
+        f"{sum(r['input_tokens'] for r in rows if r['arm'] == a) / 1000:.0f}K in · "
+        f"${sum(r['api_usd'] or 0 for r in rows if r['arm'] == a):.2f} at API prices**" for a in arms) + " |")
     out.append("| lived from the local setup | " + " | ".join(
         f"{sum(not r['not_local'] for r in rows if r['arm'] == a)}/{sum(1 for r in rows if r['arm'] == a)}"
         for a in arms) + " |")
@@ -360,11 +277,8 @@ def main():
     for r in rows:
         if not r["solved"]:
             failed = [c for c in r["details"] if not c[1]]
-            print(f"{r['task']} · {r['arm']} · run {r['rep'] + 1}: {json.dumps(failed, ensure_ascii=False)[:300]}"
+            print(f"{r['task']} · {r['arm']}: {json.dumps(failed, ensure_ascii=False)[:300]}"
                   + (f" · stderr {r['stderr'][-200:]}" if r.get("stderr") else ""))
-    for r in graded:
-        if r.get("failed"):
-            print(f"{r['task']} · {r['arm']} · run {r['rep'] + 1}: {r['failed']}")
     for r in every:
         if r["not_local"]:
             print(f"{r['task']} · {r['arm']}: {'; '.join(r['not_local'])[:300]}")
@@ -378,8 +292,7 @@ def main():
     out = cleanup.RESULTS / f"bench-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     version = subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip()
-    out.write_text(json.dumps({"model": args.model, "claude_code": version, "reps": args.reps,
-                               "summary": summary(every), "rows": every,
+    out.write_text(json.dumps({"model": args.model, "claude_code": version, "rows": every,
                                "shared_failures": shared}, indent=1, ensure_ascii=False))
     print(f"\n{out}")
 

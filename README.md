@@ -57,7 +57,7 @@ claude-freehand
 | To be asked before each command | `claude-freehand --permission-mode manual` |
 
 Your project's `CLAUDE.md` or `AGENTS.md`, skills and settings carry over, and so do your own permission rules, hooks
-and MCP servers. Your `Bash(...)` deny rules are applied by freehand's `bash` itself (Claude Code applies them only to its own Bash tool), to each command and to one run from inside another (`bash -c`, `eval`, `$(…)`, an interpreter's inline code), though not for one in a script file or built at run time ([details](docs/how-it-works.md#deny-rules)). Your plugins do not load. Flags you add are passed to `claude`.
+and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 [Using it on a project](docs/using-on-a-project.md) covers UI checks, wiki lookups, workers and safety.
 
 ## What changes
@@ -188,9 +188,6 @@ task's target; the round trip can beat it. The arms took 90, 122 and 140 turns. 
 </details>
 
 Fresh Claude Code missed 2 of the design task's 70 rules. One run per task is too few to call a quality difference.
-`python3 evals/bench.py --reps 3` runs each task three times per arm; each cell then gives the pass count (2/3) and
-the median of seconds, tokens and dollars with their range, and a run that failed (an agent error, a non-zero exit, a
-cap, no tokens, a crash) counts as one that did not pass. The results JSON keeps every run.
 
 ### Behaviours
 
@@ -271,11 +268,6 @@ Variables named `*KEY*`, `*SECRET*`, `*TOKEN*` (except Claude Code's sign-in) ar
 so they do not end up in output by accident (`CLAUDE_FREEHAND_HIDE_ENV` sets the patterns; empty turns it off). That
 is not a security boundary: `.env` files and `gh auth token` stay within reach. Use a container or VM for code you do
 not trust.
-
-The harness itself makes no model calls and uses no network, except where it reaches MCP servers on purpose
-(`share/mcp.py`: HTTP/SSE servers, and claude.ai connectors through `claude -p`); the model calls are those of the
-`claude` it starts. `tests/test_no_network.py` holds the code to that: it scans it and fails on any network use its
-allowlist does not name.
 
 ## Docs
 

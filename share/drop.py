@@ -25,8 +25,6 @@ PARAGRAPHS = {                       # name: a pattern for how the paragraph sta
     "deadline": E("This run has a deadline:"),
 }
 PHRASES = {                          # name: a pattern for the words left out
-    "kept": E(" Every command's output is also kept whole in a file, and the result of a long one names it, so any "
-              "part of it can be read again later without running the command again."),
     "best-effort": E(", giving it your best effort"),
     "goal": E(" Your goal is to complete the task as efficiently and accurately as possible, giving it your best "
               "effort."),
