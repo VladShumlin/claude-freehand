@@ -75,7 +75,7 @@ def architecture():
     b = []
     b.append(box(20, 120, 90, 50, [("You", "b", 15)], r=25))
     b.append(box(170, 108, 170, 74, [("launcher", "b", 15), ("bin/claude-freehand", "mono muted", 12)]))
-    b.append(box(170, 232, 170, 92, [("a 190-word prompt", "b", 14), ("+ CLAUDE.md, AGENTS.md", "muted", 12),
+    b.append(box(170, 232, 170, 92, [("a 300-word prompt", "b", 14), ("+ CLAUDE.md, AGENTS.md", "muted", 12),
                                      ("+ skills, MCP servers:", "muted", 12), ("one line each", "muted", 12)]))
     b.append(box(410, 100, 190, 90, [("claude", "b mono", 16), ("the real binary,", "muted", 12),
                                      ("your sign-in", "muted", 12)], kind="key"))
@@ -231,7 +231,7 @@ def mcp():
     b.append(line([(580, 180), (656, 180)]))
     b.append(label(618, 170, "MCP", size=11))
     b.append(label(720, 60, "No model turn on either path: no tokens.", "b", 13, "start"))
-    b.append(label(720, 82, "A Confluence read: 2.9 s cold, 0.4 s warm.", "muted", 12, "start"))
+    b.append(label(720, 82, "A connector call: seconds cold, under one warm.", "muted", 12, "start"))
     svg("mcp", 1000, 240, "".join(b), "claude-freehand mcp reaches your MCP servers directly, and claude.ai connectors "
         "through claude -p used as a relay that sends no model turn")
 

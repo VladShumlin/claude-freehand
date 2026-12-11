@@ -1,7 +1,8 @@
 """Grade the design task: each function's own test, then the rules DESIGN.md states for it, which no test shows.
 
 Every rule is checked one violation at a time on an order that breaks nothing else, so the order in which a function
-checks its rules does not matter. The shop's own modules (errors, journal, accounts, calendar) must be left as given."""
+checks its rules does not matter. The shop's own modules (errors, journal, accounts, calendar) must be left as given.
+RULES.md says where DESIGN.md states each rule."""
 import json
 import subprocess
 import sys

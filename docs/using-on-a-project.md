@@ -51,7 +51,7 @@ in the context, about 1,400 tokens for a 1280×800 screenshot, and the meter sho
 ## Wikis, mail and trackers
 
 If you have connected Confluence, Notion, Gmail or the like to your Claude account, the model calls them by tool name,
-without a model in between: about 3 s the first time, half a second after, no tokens
+without a model in between: a few seconds the first time, under a second after, no tokens
 ([how](how-it-works.md#mcp-servers-and-connectors)).
 
 ```bash
@@ -105,11 +105,11 @@ Give it:
   `--max-minutes 30`, not as "about 30 minutes" in the brief: the meter then counts down in every session of the run
   and in its workers, and the model does not have to work the time out itself.
 - **The facts it cannot see.** Which parts depend on which. What is slow: the suite takes two minutes.
-- **How the result is judged.** Who reviews it, against what, and what a finding means: "each part is then read
-  against its spec and the whole design; a part with a review bug is reopened". A run optimises what it can see. If
+- **How the result is judged.** Who reviews it, against what, and what a finding means: "a reviewer reads the change
+  against the spec; a finding it marks blocking comes back to you". A run optimises what it can see. If
   its only judge is the test suite, it optimises for passing tests.
-- **The history, as numbers.** What earlier runs did and what their reviews found: parts, minutes, cost, bugs, and
-  the kind of each bug. These numbers are evidence the model can weigh; a rule drawn from them would decide for it.
+- **The history, as numbers.** What earlier runs did and what came of it: how long they took, what they cost,
+  what was found wrong afterwards. These numbers are evidence the model can weigh; a rule drawn from them would decide for it.
 - **What the project's context holds, and its size.** List the design, the conventions and the review notes, each
   with what it holds and how long it is, rather than as an order to read them. The model can then weigh their price,
   for itself and for its workers, against what they would have told it.

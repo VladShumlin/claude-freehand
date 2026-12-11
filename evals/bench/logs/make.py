@@ -67,13 +67,13 @@ for i in range(39990):
         elif r < 0.03:
             req, tr = uid("req-", 6), uid("t-", 6)
             emit("INFO", "api", "request", req=req, trace=tr, route="/v2/refunds",
-                 currency=rng.choice(["EUR", "USD", "ILS"]), amount=f"{rng.randint(1, 200)}.00")
+                 currency=rng.choice(["EUR", "USD", "GBP"]), amount=f"{rng.randint(1, 200)}.00")
             emit("INFO", "api", "queued", trace=tr, queue="refunds")
             pending.append((i + rng.randint(200, 1600), "w3", tr, "refund"))
         else:
             req, tr = uid("req-", 6), uid("t-", 6)
             emit("INFO", "api", "request", req=req, trace=tr, route="/v1/charges",
-                 currency=rng.choice(["EUR", "USD", "ILS", "GBP"]),
+                 currency=rng.choice(["EUR", "USD", "GBP", "JPY"]),
                  amount=f"{rng.randint(1, 900)}.{rng.randint(0, 99):02d}")
             pending.append((i + rng.randint(1, 40), w, tr, "retry" if rng.random() < 0.05 else "ok"))
         continue

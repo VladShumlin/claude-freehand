@@ -230,7 +230,7 @@ for i, a in enumerate(args):
         if a == flag and i + 1 < len(args) and not args[i + 1].startswith("-"):
             sys.exit(print(args[i + 1]))
 if "-c" in args or "--continue" in args:
-    projects = os.path.expanduser("~/.claude/projects/")
+    projects = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects", "")
     found = [f for d in {cwd, os.path.realpath(cwd)}
              for f in glob.glob(projects + re.sub(r"[^A-Za-z0-9]", "-", d) + "/*.jsonl")]
     if found:
@@ -244,7 +244,8 @@ export CLAUDE_FREEHAND_SESSION="$session" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLA
   CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
 # The time the computer sleeps during the run is counted from this base (family.py asleep).
 export CLAUDE_FREEHAND_AWAKE_BASE="$("$py" "$root/share/family.py" awake-base)"
-prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
+prompt+=$'\n\n'"Your conversation is recorded in "
+prompt+="${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
 prompt+="one JSON object per line. \`$launcher --history <words>\` prints, newest first, the messages of the "
 prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line. "
 prompt+="To go on with a smaller context, write the message you want to start from to "
@@ -294,16 +295,19 @@ if [ -z "$model" ]; then
   if [ -n "$parent_run" ] && [ -n "${CLAUDE_FREEHAND_MODEL-}" ]; then
     m="$CLAUDE_FREEHAND_MODEL"
   else
-    m="$("$py" -c 'import json,os;print(json.load(open(os.path.expanduser("~/.claude/settings.json")))
-.get("model",""))' 2>/dev/null || true)"
+    m="$("$py" -c 'import json,os;print(json.load(open(os.path.join(os.environ.get("CLAUDE_CONFIG_DIR")
+or os.path.expanduser("~/.claude"), "settings.json"))).get("model",""))' 2>/dev/null || true)"
     if [ -z "$m" ] || weak "$m"; then m=opus; fi
   fi
 fi
 # Nor may it run a stronger one: a run's workers go down from its model, never up (Opus, then Fable or Mythos).
 rank() { case "$(printf %s "$1" | tr '[:upper:]' '[:lower:]')" in *fable*|*mythos*) echo 2 ;; *opus*) echo 1 ;;
   *) echo 0 ;; esac; }
+# A name it does not know is taken as stronger, unless it is the run's own.
 if [ -n "$parent_run" ] && [ -n "$model" ] && [ -n "${CLAUDE_FREEHAND_MODEL-}" ] \
-  && [ "$(rank "$model")" -gt "$(rank "$CLAUDE_FREEHAND_MODEL")" ] && [ "$(rank "$CLAUDE_FREEHAND_MODEL")" -gt 0 ]; then
+  && [ "$model" != "$CLAUDE_FREEHAND_MODEL" ] \
+  && [ "$(rank "$CLAUDE_FREEHAND_MODEL")" -gt 0 ] \
+  && { [ "$(rank "$model")" = 0 ] || [ "$(rank "$model")" -gt "$(rank "$CLAUDE_FREEHAND_MODEL")" ]; }; then
   echo "claude-freehand: this run's model is $CLAUDE_FREEHAND_MODEL; a run started from its commands runs that" \
     "model or a weaker one, not $model." >&2
   exit 2

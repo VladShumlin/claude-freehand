@@ -29,7 +29,7 @@ it was compared with. `claude-freehand` brings that to Claude Code without patch
 
 ## Install
 
-**You need** Claude Code (signed in, with access to Opus), macOS or Linux with `bash`, and Python 3.14 or newer (as `python3` or `python3.14` on PATH, or named by `CLAUDE_FREEHAND_PYTHON`).
+**You need** Claude Code (signed in, with access to Opus), macOS or Linux with `bash`, `git` and a full `ps` (procps on Linux; BusyBox's lacks `lstart`), and Python 3.14 or newer (as `python3` or `python3.14` on PATH, or named by `CLAUDE_FREEHAND_PYTHON`).
 Nothing to `pip install`.
 
 ```bash
@@ -64,7 +64,7 @@ and MCP servers. Your plugins do not load. Flags you add are passed to `claude`.
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | A long default, plus what plugins, skills and memory add | [~280 words](share/prompt.md) that describe the runtime, no rules |
+| **Prompt** | A long default, plus what plugins, skills and memory add | [~300 words](share/prompt.md) that describe the runtime, no rules |
 | **Tools** | Dozens: built-in, plugin, MCP | One, [`bash`](share/shell.py): a command, its time limit (up to 24 hours), images to see |
 | **Context** | Compacted near the limit | Never trimmed for it: the model decides, and can [start fresh](#going-on-in-a-fresh-context) |
 | **Feedback** | A status line for you | A [meter line](#the-model-sees-what-it-spends) for the model: context, tokens, cost, time, and the time left, workers, jobs, and other runs' overlapping changes, when there are |
@@ -106,18 +106,15 @@ cost:
 
 The meter also names each job a command left running (ended with `&`) and each worker once it ends, so the model is
 not left polling for them, and `claude-freehand --wait` returns as soon as one of them ends. The meter's time says how
-much of it went to commands; the prompt says what a turn has cost in time on this machine, fitted from its recent runs
-(per 1,000 tokens written, per 10,000 tokens of context read), so the time price of reading is measured, not
-guessed. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
+much of it went to commands. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
 running, its workers and their jobs; a run that ends by itself leaves its workers and jobs to finish.
 `summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it). When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long. The meter shows the machine's load, and `summary.json` says how many workers ran at once (`concurrency`) and how long each finish check took.
 
 A worker started with `claude-freehand --resume $CLAUDE_FREEHAND_SESSION --fork-session -p "<brief>"` starts from
 a copy of its parent's conversation as it stands: it has what the parent has read. That part comes from the prompt
-cache. In a test, a fork's first turn read 24,002 tokens from cache and wrote 30 (Opus 5.5, Claude Code 2.1.280). A
-fork is a session of its own, with its own run log and meter, which count only what it does after it starts. Asked
-to, the model forks (`evals/run.py fork`). Left to choose, in `evals/run.py team_split`, where workers must follow a
-50,000-word design, it has so far had each worker read the design again rather than fork.
+cache, so a fork's first turn reads its parent's context at the cache price. A
+fork is a session of its own, with its own run log and meter, which count only what it does after it starts. The evals
+`fork` and `team_split` in `evals/run.py` check it.
 
 How many workers, for which parts, forked or fresh, or none, is the model's call: the harness gives it the time,
 the machine's cores, what each worker costs and how to pass on what it knows, and leaves the method to it. [Giving a run its task](docs/using-on-a-project.md#giving-a-run-its-task)
@@ -144,7 +141,7 @@ Everything else is a command the model chooses to run. Nothing enters the contex
 | To | The model runs | Time |
 |---|---|---|
 | Look at a screenshot | `bash` with `view: ["shot.png"]` | instant; the image stays in the context |
-| Use a local MCP server's tool | `claude-freehand mcp call chrome-devtools take_screenshot '{}'` | 1.2 s first call, 0.1 s after |
+| Use a local MCP server's tool | `claude-freehand mcp call chrome-devtools take_screenshot '{}'` | about a second first call, a fraction after |
 | Use a claude.ai connector (a wiki, mail, a tracker) | `claude-freehand mcp call <connector> <tool> '{…}'` | a few seconds first call, under a second after, **no tokens** |
 
 MCP servers are the ones you set up for Claude Code (`claude mcp add`). A server keeps running between calls, so a

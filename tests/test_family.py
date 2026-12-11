@@ -122,6 +122,8 @@ class Deadline(Sandbox):
         argv = self.call()["argv"]
         self.assertEqual(argv[argv.index("--model") + 1], "opus")
         self.launch("--model", "fable", "-p", "task")                     # not a worker: any model Opus or stronger
+        self.assertEqual(self.launch("--model", "next-model", "-p", "t", env=opus, ok=False).returncode, 2)  # unknown
+        self.launch("--model", "next-model", "-p", "t", env={**opus, "CLAUDE_FREEHAND_MODEL": "next-model"})  # its own
 
     def test_a_worker_runs_its_runs_model_unless_given_one(self):
         self.user_settings({"model": "fable[1m]"})
@@ -341,10 +343,10 @@ class Meter(Sandbox):
         try:
             pgid, start = self.wait_seen(busy.pid)
             common = "You are a forked worker of the lead session; make your worktree with git worktree add "
-            theirs, log = self.worker(run, common + "wt-ledger and build the ledger sets", busy.pid, pgid, start)
-            self.worker(run, common + "wt-notify and build the notice sets", busy.pid, pgid, start)
+            theirs, log = self.worker(run, common + "wt-billing and fix the billing rounding", busy.pid, pgid, start)
+            self.worker(run, common + "wt-notify and fix the notice retries", busy.pid, pgid, start)
             (theirs / "ended").touch()
-            self.assertIn(" · worker ended: “…wt-ledger and build the ledger sets”, $0.00", self.line(run))
+            self.assertIn(" · worker ended: “…wt-billing and fix the billing rounding”, $0.00", self.line(run))
         finally:
             busy.kill()
             busy.wait()

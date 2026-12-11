@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 HOME = Path.home()
+CONFIG = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")   # Claude Code's own folder, wherever it is
 HERE = Path(__file__).resolve().parent
 BASH = "mcp__freehand__bash"         # share/shell.py, as Claude Code names it
 MAX_CHARS = 40000      # per instructions file, as Freehand
@@ -60,7 +61,7 @@ def instructions(root: Path, cwd: Path) -> list:
     Claude Code itself, so it is not repeated."""
     found = []
     for name in ("CLAUDE.md", "AGENTS.md") if USER else ():
-        mine = HOME / ".claude" / name
+        mine = CONFIG / name
         if mine.is_file():
             found.append(("user_instructions", mine))
             break
@@ -112,7 +113,7 @@ def skills(root: Path, cwd: Path) -> list:
     for d in dict.fromkeys([cwd, root]):
         places += [(d / ".claude" / "skills", False), (d / ".agents" / "skills", False)]
     if mine != "0":
-        places.append((HOME / ".claude" / "skills", True))
+        places.append((CONFIG / "skills", True))
     groups, seen, project = [], set(), False
     for place, users in places:
         rows, names = [], []
@@ -209,7 +210,7 @@ def run(*words) -> dict:
 
 
 def settings(extra=()) -> dict:
-    user = read_json(HOME / ".claude" / "settings.json") if USER else {}
+    user = read_json(CONFIG / "settings.json") if USER else {}
     out = {k: user[k] for k in ("permissions", "env", "hooks") if isinstance(user.get(k), dict)}
     for value in extra:
         out = merged(out, given(value))

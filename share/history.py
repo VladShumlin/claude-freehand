@@ -5,7 +5,7 @@
 The transcripts of claude-freehand's earlier runs whose folder is in the folder's repository (its main working tree or
 any worktree of it, gone ones too), and of the Claude Code sessions recorded for those folders. Every message that
 holds all the words, case ignored, is printed newest first with its file and line, so the rest can be read from there.
-A line is parsed only when its bytes hold the words: 800 MB of transcripts take about two seconds.
+A line is parsed only when its bytes hold the words, so large histories are searched in seconds.
 """
 import json
 import os
@@ -29,7 +29,8 @@ def git(cwd: str, *args) -> str:
 
 def places(cwd: str) -> list:
     """The folders of cwd's repository: its main working tree and its worktrees; cwd alone outside one."""
-    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common = git(cwd, "rev-parse", "--git-common-dir").strip()
+    common = os.path.normpath(os.path.join(cwd, common)) if common else ""            # relative to cwd, on any git
     if not common:
         return sorted({os.path.realpath(cwd), os.path.abspath(cwd)})
     found = [str(Path(common).parent)] if Path(common).name == ".git" else []

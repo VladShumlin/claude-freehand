@@ -343,7 +343,8 @@ def repository(cwd: str) -> str | None:
     """The repository cwd is in, the same for each of its worktrees: its common git folder."""
     if not cwd or not os.path.isdir(cwd):
         return None
-    out = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
+    out = git(cwd, "rev-parse", "--git-common-dir").strip()
+    out = os.path.join(cwd, out) if out else ""                       # relative to cwd, on any git
     return os.path.realpath(out) if out else None
 
 

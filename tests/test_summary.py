@@ -82,7 +82,8 @@ class Summary(Sandbox):
                        capture_output=True, text=True, check=True)
         data = json.loads((log / "summary.json").read_text())
         self.assertEqual(data["concurrency"]["workers_peak"], 2)
-        self.assertEqual(data["concurrency"]["minutes_without_workers"], 6)    # the first 2 and the last 4 of 12
+        # the first 2 and the last 4 of 12, and one more when the summary starts a second past the 12th minute
+        self.assertIn(data["concurrency"]["minutes_without_workers"], (6, 7))
         self.assertAlmostEqual(data["concurrency"]["workers_mean"], 0.7, delta=0.1)  # 8 worker-minutes in 12
         self.assertEqual(data["load"], {"mean": 4.0, "peak": 6.0, "cores": 10})
 

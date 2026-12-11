@@ -29,9 +29,9 @@ import tempfile
 import time
 from pathlib import Path
 
-CLAUDE = Path.home() / ".claude"
+CLAUDE = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 PROJECTS = CLAUDE / "projects"
-REGISTRY = Path.home() / ".cache" / "claude-freehand" / "evals"
+REGISTRY = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-freehand" / "evals"
 SCRATCH = Path(os.path.realpath(f"/tmp/claude-{os.getuid()}"))
 # Results of runs on this machine: outputs, not part of claude-freehand, so they live outside its folder.
 RESULTS = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "claude-freehand" / "evals"

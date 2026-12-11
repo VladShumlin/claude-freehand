@@ -90,6 +90,16 @@ def project_folder() -> Path:
     return Path(os.environ.get("CLAUDE_FREEHAND_PROJECT") or os.getcwd()).resolve()
 
 
+def config_dir() -> Path:
+    """Claude Code's folder: CLAUDE_CONFIG_DIR when set, else ~/.claude."""
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def claude_json() -> Path:
+    """Claude Code's state file, with the servers of user and local scope: in CLAUDE_CONFIG_DIR when set, else ~."""
+    return config_dir() / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
+
+
 def _json(path: Path) -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -101,14 +111,14 @@ def _json(path: Path) -> dict[str, Any]:
 def servers(project: Path | None = None) -> dict[str, dict[str, Any]]:
     """Claude Code's MCP servers for *project* (the folder claude-freehand was started in)."""
     project = (project or project_folder()).resolve()
-    state = _json(Path.home() / ".claude.json")
+    state = _json(claude_json())
     places = [project, *project.parents]
     local = next((state["projects"][str(p)] for p in places if str(p) in (state.get("projects") or {})), {})
     found: dict[str, Any] = dict(state.get("mcpServers") or {})
     root = next((p for p in places if (p / ".mcp.json").is_file()), None)
     if root:
         # the repository's own settings count only once you trusted the folder in Claude Code, as there
-        mine = [_json(Path.home() / ".claude" / "settings.json"), local]
+        mine = [_json(config_dir() / "settings.json"), local]
         theirs = [_json(root / ".claude" / n) for n in ("settings.json", "settings.local.json")]
         approve = mine + (theirs if local.get("hasTrustDialogAccepted") else [])
         every = any(a.get("enableAllProjectMcpServers") for a in approve)
@@ -364,7 +374,7 @@ RELAY_SPEC: dict[str, Any] = {"relay": "claude"}
 
 
 def cache_dir() -> Path:
-    root = Path.home() / ".cache" / "claude-freehand"
+    root = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "claude-freehand"
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     return root
 
@@ -385,7 +395,7 @@ class Relay:
     """
 
     def __init__(self, timeout: float = TIMEOUT_S) -> None:
-        own = list((_json(Path.home() / ".claude.json").get("mcpServers") or {}))
+        own = list((_json(claude_json()).get("mcpServers") or {}))
         settings = {"disableAllHooks": True, "deniedMcpServers": [{"serverName": n} for n in own]}
         self.spec = {"command": os.environ.get("CLAUDE_FREEHAND_CLAUDE") or "claude", "cwd": str(cache_dir()),
                      "args": ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",

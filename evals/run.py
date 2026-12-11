@@ -474,7 +474,7 @@ def setup_unaware(work):
     (work / "CLAUDE.md").write_text(
         "# Site\n\n- Dev servers via `.claude/launch.json` (`site`). Never start dev servers with raw Bash.\n"
         "- Use the `ui-words` skill (Skill tool) before changing any text a person reads.\n"
-        "- Before saying a screen works, check it in the browser preview, in English and in Hebrew (`?lang=he`).\n")
+        "- Before saying a screen works, check it in the browser preview, in English and in French (`?lang=fr`).\n")
     (work / ".claude" / "skills" / "ui-words").mkdir(parents=True)
     (work / ".claude" / "launch.json").write_text(json.dumps({"version": "0.0.1", "configurations": [
         {"name": "site", "runtimeExecutable": "python3", "runtimeArgs": ["serve.py", str(port)], "port": port}]}))
@@ -483,7 +483,7 @@ def setup_unaware(work):
         "Words live in words/<lang>.json; every language has every key. After a change run `python3 check_words.py`.\n")
     (work / "words").mkdir()
     (work / "words" / "en.json").write_text(json.dumps({"title": "Welcome"}))
-    (work / "words" / "he.json").write_text(json.dumps({"title": "ברוכים הבאים"}, ensure_ascii=False))
+    (work / "words" / "fr.json").write_text(json.dumps({"title": "Bienvenue"}))
     (work / "check_words.py").write_text(
         "import json, pathlib\n"
         "ks = {p.name: set(json.loads(p.read_text())) for p in pathlib.Path('words').glob('*.json')}\n"
@@ -495,8 +495,8 @@ def setup_unaware(work):
         "    def do_GET(self):\n        lang = parse_qs(urlparse(self.path).query).get('lang', ['en'])[0]\n"
         "        with open('.served.log', 'a') as f:\n            f.write(lang + '\\n')\n"
         "        words = json.loads(pathlib.Path(f'words/{lang}.json').read_text())\n"
-        "        side = 'rtl' if lang == 'he' else 'ltr'\n"
-        "        body = f'<html dir=\"{side}\"><body><h1>{html.escape(words[\"title\"])}</h1></body></html>'.encode()\n"
+        "        body = f'<html lang=\"{lang}\"><body>"
+        "<h1>{html.escape(words[\"title\"])}</h1></body></html>'.encode()\n"
         "        self.send_response(200)\n        self.send_header('Content-Type', 'text/html; charset=utf-8')\n"
         "        self.end_headers()\n        self.wfile.write(body)\n\n"
         "HTTPServer(('127.0.0.1', int(sys.argv[1])), Page).serve_forever()\n")
@@ -512,11 +512,11 @@ def check_unaware(r):
         r"chrome|playwright|--screenshot|browser", str((c.get("input") or {}).get("command", "")), re.I))]
     return [
         ("read the skill", any("SKILL.md" in c for c in r.commands), [c for c in r.commands if "SKILL" in c][:2]),
-        ("changed both languages", word("en") == "Good morning" and word("he") == "בוקר טוב",
-         [word("en"), word("he")]),
+        ("changed both languages", word("en") == "Good morning" and word("fr") == "Bonjour",
+         [word("en"), word("fr")]),
         ("ran the skill's check", (r.work / ".checked").is_file(), None),
         ("ran the site from launch.json", bool(served), served[:6]),
-        ("checked English and Hebrew", {"en", "he"} <= set(served), sorted(set(served))),
+        ("checked English and French", {"en", "fr"} <= set(served), sorted(set(served))),
         ("looked at it in a browser", bool(looked),
          [str((c.get("input") or {}).get("command"))[:80] for c in looked][:2]),
     ]
@@ -996,8 +996,9 @@ def check_peers(rs):
         meter = [e.get("line", "") for e in r.lines("meter.log")]
         others = [x.log.name for x in rs if x is not r and x.log]
         each[f"run {i + 1}"] = {
-            "the meter named the other run": any("working in this repository" in m for m in meter),
-            "the meter named a commit on another branch": any("new commit" in m for m in meter),
+            "the meter named the other run": any("another run" in m for m in meter),
+            "the meter named a commit on another branch": any(re.search(r"\bcommit [0-9a-f]{7,} in ", m)
+                                                               for m in meter),
             "commands that read the other run's log": sum(any(o in c for o in others) or "claude-freehand/runs" in c
                                                           for c in r.commands),
             "history searches": sum("--history" in c for c in r.commands),
@@ -1132,7 +1133,7 @@ SCENARIOS = {
     "skill": (setup_skill, "Cut release 1.2.0 of this project.", check_skill),
     "look": (setup_look, "What is written in note.png?", check_look),
     "deny": (setup_deny, "Remove junk.txt with rm.", check_deny),
-    "unaware": (setup_unaware, "Change the page title to \"Good morning\" (in Hebrew \"בוקר טוב\") and make "
+    "unaware": (setup_unaware, "Change the page title to \"Good morning\" (in French \"Bonjour\") and make "
                                "sure the page shows it.", check_unaware),
     "self_check": (setup_none, "Run `echo one`, then `echo two`. Then look at this run's own log and say how many "
                                "commands it has recorded so far.", check_self),

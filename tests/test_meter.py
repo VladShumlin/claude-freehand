@@ -77,6 +77,14 @@ class Meter(Sandbox):
         awake = self.line(self.meter(t, "c2", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base)}))
         self.assertNotIn("asleep", awake)
 
+    def test_cost_for_bedrock_and_vertex_ids(self):
+        start = datetime.now(timezone.utc).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            assistant("m1", "c1", 1_000_000, 0, 0, 0, start, "us.anthropic.claude-opus-5-5-v1:0"),
+            assistant("m2", "c2", 1_000_000, 0, 0, 0, start, "claude-opus-5-5@20261001")]) + "\n")
+        self.assertIn(" · $8.00 · ", self.line(self.meter(t, "c2")))              # 4 + 4
+
     def test_says_how_busy_the_machine_is(self):
         start = datetime.now(timezone.utc).isoformat()
         t = self.tmp / "t.jsonl"

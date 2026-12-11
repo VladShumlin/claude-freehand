@@ -11,6 +11,7 @@ worker (a claude-freehand run started from this one's commands, share/family.py)
 it was still running, and its cost. cost_usd is the whole run's: its sessions' and its workers'.
 """
 import json
+import os
 import re
 import sys
 import time
@@ -36,7 +37,8 @@ def stamp(text: str) -> float:
 def session(sid: str, since: float = 0.0) -> dict:
     """One session's totals; with since, only what it recorded from then on (a fork's copy of the conversation it was
     forked from is older, and is that conversation's)."""
-    found = sorted((Path.home() / ".claude" / "projects").glob(f"*/{sid}.jsonl"))
+    config = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    found = sorted((config / "projects").glob(f"*/{sid}.jsonl"))
     out = {"id": sid, "transcript": str(found[0]) if found else None}
     if not found:
         return out

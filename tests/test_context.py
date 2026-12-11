@@ -100,6 +100,13 @@ class Context(Sandbox):
         self.assertIn("meter.py", commands[1])
         self.assertEqual(s["hooks"]["PostToolUse"][0]["matcher"], "Bash|mcp__freehand__bash")   # yours see bash
 
+    def test_claude_config_dir_is_where_your_settings_are(self):
+        moved = self.tmp / "elsewhere"
+        moved.mkdir()
+        (moved / "settings.json").write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)"]}}))
+        self.env["CLAUDE_CONFIG_DIR"] = str(moved)
+        self.assertEqual(self.settings()["permissions"], {"deny": ["Bash(rm:*)"]})
+
     def test_settings_without_user_settings(self):
         s = self.settings()
         self.assertEqual(list(s), ["hooks"])

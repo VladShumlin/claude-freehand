@@ -9,12 +9,12 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 
 | | Claude Code | `claude-freehand` |
 |---|---|---|
-| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 280 words that describe the runtime, plus a line per skill (yours by name when the project has its own) and per MCP server |
+| **Prompt** | Its long default, plus what plugins, skills and memory add | [`share/prompt.md`](../share/prompt.md), about 300 words that describe the runtime, plus a line per skill (yours by name when the project has its own) and per MCP server |
 | **Tools** | Its own, each with rules in its description | One: `bash(command, timeout_s, view)`, about 150 tokens ([`share/shell.py`](../share/shell.py)) |
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
 | **Memory, built-in skills, telemetry** | On | Off |
-| **Permissions** | Asks, or the mode you chose | Auto mode, plus your `Bash(...)` rules applied to `bash` |
+| **Permissions** | Asks, or the mode you chose | No approval prompts by default (`--permission-mode` to change it), plus your `Bash(...)` rules applied to `bash` |
 | **Secrets** | Visible to commands | `*KEY*`, `*SECRET*`, `*TOKEN*` variables removed from every command |
 | **Model** | Your choice | Your choice if it is Opus or stronger, else Opus; effort high |
 | **Kept** | | Your hooks, permissions and `env`; the project's settings, `CLAUDE.md` and `AGENTS.md` |
@@ -28,7 +28,7 @@ neither the folder nor the session's temp folder, so sessions in different workt
 
 | Set | Why |
 |---|---|
-| `--system-prompt` | `share/prompt.md`; the date, platform and cores; the runtime (workers, handoff, run log); then what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers; then what a turn of the model has cost in time on this machine (below); last, the deadline if there is one |
+| `--system-prompt` | `share/prompt.md`; the date, platform and cores; the runtime (workers, handoff, run log); then what `share/context.py` finds: your `~/.claude/CLAUDE.md`, `AGENTS.md` files, skills, the project's `.claude/launch.json` servers, MCP servers; last, the deadline if there is one |
 | `--tools ""`, `--mcp-config`, `--strict-mcp-config` | No tool but `bash`. A `--tools` you pass is refused |
 | `--setting-sources project,local` | Leaves out your user settings, which carry plugins |
 | `--settings` | One file: your own permissions, hooks and `env`, the `--settings` you pass merged in, plus the meter, handoff and undo hooks. A hook of yours on `Bash` also sees `bash` |
@@ -36,7 +36,7 @@ neither the folder nor the session's temp folder, so sessions in different workt
 | `--session-id` | So the prompt can name the session's transcript. A session you resume keeps its id, and the prompt stays the same |
 | `DISABLE_AUTO_COMPACT=1` | The context is the model's to manage |
 | `MCP_TOOL_TIMEOUT` (25 hours) | A command may run as long as the model allows, up to 24 hours |
-| `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `..._BUNDLED_SKILLS`, `..._NONESSENTIAL_TRAFFIC` | No memory, built-in skills, telemetry or update checks (2.5–3 s saved at start) |
+| `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `..._BUNDLED_SKILLS`, `..._NONESSENTIAL_TRAFFIC` | No memory, built-in skills, telemetry or update checks (a faster start) |
 
 The launcher's own flags, not passed to `claude`:
 
@@ -53,7 +53,7 @@ a refused command, a tool that fails) in the run's `problems.jsonl`; headless ru
 `claude-freehand --history <words>` prints the messages of earlier sessions in this repository and its worktrees
 (claude-freehand's runs, gone worktrees included, and Claude Code's sessions recorded for those folders) that hold all
 the words, case ignored, newest first, each with its file and line; twenty at most, and how many more. A line is
-parsed only when its bytes hold the words, so 800 MB of transcripts take about two seconds.
+parsed only when its bytes hold the words, so even large histories are searched in seconds.
 
 For evals, `CLAUDE_FREEHAND_DROP=<part>,…` leaves named paragraphs or sentences out of the prompt (`python3
 share/drop.py --list` names them), so what each part changes can be measured by running the same scenarios with and
