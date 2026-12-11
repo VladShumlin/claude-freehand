@@ -125,6 +125,9 @@ def summary(log: Path, ended: str) -> dict:
         end = float(launch["env"]["CLAUDE_FREEHAND_DEADLINE"])
         out["deadline"] = datetime.fromtimestamp(end).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
         out["deadline_left_min"] = round((end - time.time()) / 60, 1)     # at the end; below 0 once it passed
+    slept = family.asleep(launch.get("env") or {})
+    if slept >= 60:
+        out["asleep_min"] = round(slept / 60, 1)    # of the time from start to end, the computer was asleep this long
     if workers:
         out["workers"] = workers
     refused = [r for s in sessions for r in s.pop("refused", [])]

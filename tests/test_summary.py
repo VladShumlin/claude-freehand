@@ -2,6 +2,7 @@
 import json
 import subprocess
 import sys
+import time
 
 from support import ROOT, Sandbox
 
@@ -38,6 +39,22 @@ class Summary(Sandbox):
                                             "left_running": 0})
         self.assertEqual(data["exit"], 143)
         self.assertIsNone(first["cost_usd"])                              # no model, no price
+
+    def test_the_time_the_computer_slept(self):
+        log = self.tmp / "log"
+        log.mkdir()
+        base = time.time() - time.clock_gettime(getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC))
+        for name, env in (("awake", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base)}),
+                          ("slept", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base - 2 * 3600)}),   # 2 h asleep since start
+                          ("old", {})):                                                     # a run before the base
+            (log / "launch.json").write_text(json.dumps({"session_id": "s1", "cwd": "/w", "time": "t", "env": env}))
+            subprocess.run([sys.executable, str(ROOT / "share" / "summary.py"), str(log), "0"], env=self.env,
+                           capture_output=True, text=True, check=True)
+            data = json.loads((log / "summary.json").read_text())
+            if name == "slept":
+                self.assertAlmostEqual(data["asleep_min"], 120.0, delta=0.2)
+            else:
+                self.assertNotIn("asleep_min", data, name)
 
     def test_cost_and_spent(self):
         project = self.home / ".claude" / "projects" / "-w"

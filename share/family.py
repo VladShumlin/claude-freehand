@@ -18,6 +18,7 @@ is never counted as a job or a worker, and never stopped.
                                                        seconds since the epoch, a tab, and the local time
   family.py register <parent run folder> <run folder> <session> <log folder> <cwd> <pid>
   family.py stop <run folder>                          TERM to the workers and jobs still running
+  family.py awake-base                                 the base the time asleep is counted from
   family.py wait <run folder> <seconds>                until a worker or job of the run ends, or the seconds pass;
                                                        what ended (or had ended, unreported), and what still runs
 """
@@ -75,6 +76,23 @@ def span(seconds: float) -> str:
 
 def time_left(deadline: float, now: float) -> str:
     return f"{span(deadline - now)} left" if deadline >= now else f"{span(now - deadline)} past the deadline"
+
+
+def awake_base() -> float:
+    """The wall clock less a clock that stops while the computer sleeps: macOS's uptime clock or Linux's monotonic
+    one, read from the system, since Python versions scale their own monotonic clock differently on macOS."""
+    clock = getattr(time, "CLOCK_UPTIME_RAW", getattr(time, "CLOCK_MONOTONIC", None))
+    return time.time() - (time.clock_gettime(clock) if clock is not None else time.monotonic())
+
+
+def asleep(env: dict | None = None) -> float:
+    """Seconds the computer slept since this run started: awake_base() grows by the time asleep.
+    0 when the run did not record its base."""
+    try:
+        base = float((env if env is not None else os.environ).get("CLAUDE_FREEHAND_AWAKE_BASE") or "")
+    except ValueError:
+        return 0.0
+    return max(0.0, awake_base() - base)
 
 
 def deadline() -> float | None:
@@ -566,6 +584,8 @@ def main() -> None:
         if given:
             end = min(given)
             print(f"{int(end)}\t{local(end, now)}")
+    elif what == "awake-base":
+        print(f"{awake_base():.3f}")
     elif what == "register" and len(rest) == 6:
         register(*rest[:5], int(rest[5]))
     elif what == "wait" and len(rest) == 2:

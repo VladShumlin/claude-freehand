@@ -232,6 +232,8 @@ fi
 # included, and is read from the prompt cache.
 export CLAUDE_FREEHAND_SESSION="$session" CLAUDE_FREEHAND_RUN_DIR="$run_dir" CLAUDE_FREEHAND_LAUNCHER_PID=$$ \
   CLAUDE_FREEHAND_INTERACTIVE=$((1 - print))
+# The time the computer sleeps during the run is counted from this base (family.py asleep).
+export CLAUDE_FREEHAND_AWAKE_BASE="$(python3 "$root/share/family.py" awake-base)"
 prompt+=$'\n\n'"Your conversation is recorded in ~/.claude/projects/*/\$CLAUDE_FREEHAND_SESSION.jsonl, "
 prompt+="one JSON object per line. \`$launcher --history <words>\` prints, newest first, the messages of the "
 prompt+="earlier sessions in this repository and its worktrees that hold all the words, each with its file and line. "

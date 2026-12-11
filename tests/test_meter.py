@@ -64,6 +64,19 @@ class Meter(Sandbox):
             assistant("m3", "c3", 10, 0, 0, 5, ts[90])]) + "\n")
         self.assertIn(", 55s in commands", self.line(self.meter(t, "c3")))
 
+    def test_says_how_long_the_computer_slept(self):
+        start = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+        t = self.tmp / "t.jsonl"
+        t.write_text("\n".join([
+            json.dumps({"type": "user", "timestamp": start, "message": {"content": "task"}}),
+            assistant("m1", "c1", 10, 0, 0, 5, start),
+            assistant("m2", "c2", 10, 0, 0, 5, start)]) + "\n")     # one line per turn: a turn for each check
+        base = time.time() - time.clock_gettime(getattr(time, "CLOCK_UPTIME_RAW", time.CLOCK_MONOTONIC))
+        slept = self.line(self.meter(t, "c1", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base - 2 * 3600 - 330)}))
+        self.assertIn(", 2h 5m of it with the computer asleep", slept)
+        awake = self.line(self.meter(t, "c2", {"CLAUDE_FREEHAND_AWAKE_BASE": str(base)}))
+        self.assertNotIn("asleep", awake)
+
     def test_cost_at_api_prices(self):
         start = datetime.now(timezone.utc).isoformat()
         t = self.tmp / "t.jsonl"

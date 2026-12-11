@@ -110,7 +110,7 @@ much of it went to commands; the prompt says what a turn has cost in time on thi
 (per 1,000 tokens written, per 10,000 tokens of context read), so the time price of reading is measured, not
 guessed. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
 running, its workers and their jobs; a run that ends by itself leaves its workers and jobs to finish.
-`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it).
+`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it). When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long.
 
 A worker started with `claude-freehand --resume $CLAUDE_FREEHAND_SESSION --fork-session -p "<brief>"` starts from
 a copy of its parent's conversation as it stands: it has what the parent has read. That part comes from the prompt

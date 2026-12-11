@@ -228,6 +228,9 @@ def main(event: dict) -> None:
              else f"${sum(costs):.2f}")
     line = (f"[meter] turn {len(usages)} · context {k(context)} of {window} · {spent}"
             + (f" · {elapsed(since.total_seconds())}, {elapsed(in_commands(records))} in commands" if since else ""))
+    slept = family.asleep()
+    if since and slept >= 60:
+        line += f", {elapsed(slept)} of it with the computer asleep"
     run_dir = os.environ.get("CLAUDE_FREEHAND_RUN_DIR")
     if run_dir and None not in costs and os.path.isdir(run_dir):         # for the run that started this one, if any
         family.record_spent(run_dir, os.path.splitext(os.path.basename(event["transcript_path"]))[0], sum(costs))
