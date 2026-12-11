@@ -16,6 +16,11 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4
                        "AAAABJRU5ErkJggg==")
 
 
+# The environment without a session's own variables, so a test run from inside a session sees none of its folders.
+OUTSIDE = {k: v for k, v in os.environ.items()
+           if k not in ("CLAUDE_FREEHAND_HIDDEN", "CLAUDE_FREEHAND_RUN_DIR", "CLAUDE_FREEHAND_LOG_DIR")}
+
+
 class Shell(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp()).resolve()
@@ -26,7 +31,7 @@ class Shell(unittest.TestCase):
                  {"jsonrpc": "2.0", "id": "list", "method": "tools/list"}]
         lines += [{"jsonrpc": "2.0", "id": n, "method": "tools/call", "params": {"name": "bash", "arguments": a}}
                   for n, a in enumerate(calls, start=1)]
-        out = subprocess.run([sys.executable, str(SHELL), str(self.tmp)], env={**os.environ, **(env or {})},
+        out = subprocess.run([sys.executable, str(SHELL), str(self.tmp)], env={**OUTSIDE, **(env or {})},
                              input="".join(json.dumps(x) + "\n" for x in lines), capture_output=True, text=True,
                              timeout=60)
         answers = {m["id"]: m for m in map(json.loads, out.stdout.splitlines())}
@@ -36,6 +41,20 @@ class Shell(unittest.TestCase):
     def test_output_and_exit_code_in_the_session_folder(self):
         [content] = self.serve({"command": "pwd; echo oops >&2; exit 3"})
         self.assertEqual(content[0]["text"], f"{self.tmp}\noops\n[exit 3]")
+
+    def test_a_long_output_kept_whole_and_named_a_short_one_as_before(self):
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        short, long = self.serve({"command": "echo hi"}, {"command": "seq 1 5000"},
+                                 env={"CLAUDE_FREEHAND_RUN_DIR": str(run_dir)})
+        self.assertEqual(short[0]["text"], "hi\n[exit 0]")
+        tail = long[0]["text"].splitlines()[-1]
+        self.assertTrue(tail.startswith("[exit 0] [output kept whole in "), tail)
+        path = Path(tail.split(" in ", 1)[1].split(":")[0])
+        self.assertEqual(path.parent, run_dir / "outputs")
+        self.assertEqual(path.read_text(), "".join(f"{i}\n" for i in range(1, 5001)))
+        self.assertIn(": 5000 lines]", tail)
+        self.assertEqual(len(list((run_dir / "outputs").glob("*.txt"))), 2)    # the short one is kept too
 
     def test_a_line_per_command_in_the_run_log(self):
         self.serve({"command": "echo hi"}, {"command": "exit 4"}, {"command": "sleep 5", "timeout_s": 1},

@@ -82,6 +82,10 @@ Your own switches:
 - **The command** runs with bash in the session's folder, for `timeout_s` seconds (120 when left out). Stopped at
   that default, the result says so and names the maximum, since the model may not have chosen it. `view` attaches
   image files to the result, which is how the model sees a screenshot.
+- **The output** goes to a file in the run folder's `outputs/` as the command runs, and stays there with the run
+  folder, so any part of an earlier output can be read again without running the command again. A result over 100
+  lines or 8,000 characters ends with a note naming that file and its lines (`[exit 0] [output kept whole in
+  …/outputs/123-0007.txt: 66000 lines]`); a shorter one looks the same as before. The prompt says outputs are kept.
 - **A job**, something a command left running when it returned (ended with `&`), is recorded in the run folder's
   `jobs.jsonl`, with the ids and start times of its processes. The meter names it once when it ends.
 
@@ -174,7 +178,7 @@ was forked from, and that copy keeps its original times. The launcher sets `CLAU
 and `summary.json` count only what the fork records from then on, so the copied turns are not counted twice. The run folder (`$TMPDIR/claude-freehand.*`)
 holds what the meter and the launcher read while the run goes on: `children.jsonl` (its workers, each with the id
 and start time of its launcher), `spent/` (what each session has cost so far, for the run that started this one),
-`jobs.jsonl`, and `ended` once the launcher has exited.
+`jobs.jsonl`, `outputs/` (every command's output, whole), and `ended` once the launcher has exited.
 
 ## Stopping a run
 

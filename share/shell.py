@@ -86,10 +86,31 @@ def send(message: dict) -> None:
         sys.stdout.flush()
 
 
+# An output this long gets a line naming the file that keeps it whole; a shorter one looks as it always did.
+LONG_LINES, LONG_CHARS = 100, 8000
+counter = iter(range(1, 1 << 62))
+
+
+def kept_file(env: dict):
+    """The file a command's output goes to: in the run folder's outputs/, kept as long as the run folder, so an output
+    can be read again without running its command again; a temporary file without a run folder."""
+    run_dir = env.get("CLAUDE_FREEHAND_RUN_DIR")
+    if run_dir and os.path.isdir(run_dir):
+        try:
+            folder = os.path.join(run_dir, "outputs")
+            os.makedirs(folder, exist_ok=True)
+            with write_lock:
+                n = next(counter)
+            return open(os.path.join(folder, f"{os.getpid()}-{n:04d}.txt"), "w+b")
+        except OSError:
+            pass
+    return tempfile.TemporaryFile()
+
+
 def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True) -> tuple:
     """Output, then the exit code, or None when the command was stopped at its time limit; and whether something it
-    started goes on after it returned (a job)."""
-    with tempfile.TemporaryFile() as out:
+    started goes on after it returned (a job). A long output ends with a line naming the file that keeps it whole."""
+    with kept_file(env) as out:
         proc = subprocess.Popen(argv(command, env), cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                 stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         running.add(proc.pid)
@@ -111,12 +132,17 @@ def run(folder: str, command: str, timeout_s: int, env: dict, given: bool = True
             running.discard(proc.pid)
         out.seek(0)
         text = out.read().decode("utf-8", errors="replace")
+        path = out.name if isinstance(out.name, str) else None
+    if path and not text:
+        os.remove(path)
     if code is not None:
         end = f"[exit {code}]"
     elif given:
         end = f"[stopped after {timeout_s} s]"
     else:   # the model may not know the limit was one it could have set
         end = f"[stopped after {timeout_s} s, the limit when timeout_s is left out; it can be up to {MAX_S}]"
+    if path and (text.count("\n") > LONG_LINES or len(text) > LONG_CHARS):
+        end += f" [output kept whole in {path}: {text.count(chr(10)) + (not text.endswith(chr(10)))} lines]"
     return text + ("" if not text or text.endswith("\n") else "\n") + end, code, job
 
 
