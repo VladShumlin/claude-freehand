@@ -87,6 +87,28 @@ class Summary(Sandbox):
         self.assertAlmostEqual(data["concurrency"]["workers_mean"], 0.7, delta=0.1)  # 8 worker-minutes in 12
         self.assertEqual(data["load"], {"mean": 4.0, "peak": 6.0, "cores": 10})
 
+    def test_the_estimate_scales_this_runs_numbers_by_the_bench(self):
+        sys.path.insert(0, str(ROOT / "share"))
+        import summary
+        base = json.loads((ROOT / "share" / "baseline.json").read_text())
+        v = summary.vs_claude_code(1.0, 10.0, 1000)
+        self.assertEqual(v["cost_usd"]["median"], round(base["cost"]["median"], 2))
+        self.assertEqual(v["minutes"]["low"], round(10 * base["time"]["low"], 1))
+        self.assertEqual(v["bench_tasks"], len(base["tasks"]))
+        self.assertEqual(summary.vs_claude_code(None, None, None), {})
+        line = summary.estimate_line({"cost_usd": 1.0, "minutes": 10.0, "vs_claude_code": v})
+        self.assertIn("this run $1.00, 10 min", line)
+        self.assertIn("--no-estimate", line)
+        log = self.tmp / "log"
+        log.mkdir()
+        (log / "summary.json").write_text(json.dumps({"cost_usd": 1.0, "minutes": 10.0, "vs_claude_code": v}))
+        tell = [sys.executable, str(ROOT / "share" / "summary.py"), "tell", str(log)]
+        said = subprocess.run(tell, env=self.env, capture_output=True, text=True).stderr
+        self.assertIn("Claude Code, estimated", said)
+        worker = subprocess.run(tell, env={**self.env, "CLAUDE_FREEHAND_PARENT_RUN_DIR": str(self.tmp)},
+                                capture_output=True, text=True).stderr
+        self.assertEqual(worker, "")                   # a worker's stderr would reach its parent's context
+
     def test_cost_and_spent(self):
         project = self.home / ".claude" / "projects" / "-w"
         project.mkdir(parents=True)

@@ -108,7 +108,7 @@ The meter also names each job a command left running (ended with `&`) and each w
 not left polling for them, and `claude-freehand --wait` returns as soon as one of them ends. The meter's time says how
 much of it went to commands. A run stopped by a signal (Ctrl-C, or `kill` to the launcher) stops its claude, the commands still
 running, its workers and their jobs; a run that ends by itself leaves its workers and jobs to finish.
-`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it). When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long. The meter shows the machine's load, and `summary.json` says how many workers ran at once (`concurrency`) and how long each finish check took.
+`summary.json` lists each worker, its brief, its log and its cost, and `cost_usd` is the whole run's, workers included (`cost_usd_workers` says how much of it). When the computer slept during the run, the meter and `summary.json` (`asleep_min`) say for how long. The meter shows the machine's load, and `summary.json` says how many workers ran at once (`concurrency`) and how long each finish check took. When a run ends, one line says what it cost and how long it took, next to what Claude Code would likely have taken, estimated from the bench's measured ratios (no model is asked; `--no-estimate` turns it off).
 
 A worker started with `claude-freehand --resume $CLAUDE_FREEHAND_SESSION --fork-session -p "<brief>"` starts from
 a copy of its parent's conversation as it stands: it has what the parent has read. That part comes from the prompt

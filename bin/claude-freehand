@@ -95,7 +95,7 @@ fi
 # Claude Code reads only the last --settings it is given, so yours join the launcher's in one file. --max-budget-usd is
 # the whole run's: each session after a handoff gets what is left of it. --deadline and --max-minutes are the
 # launcher's own: a time the meter counts down to, for every session of the run and the runs started from it.
-given=(); args=(); want=""; cap=""; due=""; done_cmd=""; done_tries=3
+given=(); args=(); want=""; cap=""; due=""; done_cmd=""; done_tries=3; estimate=1
 for a in "$@"; do
   case "$want" in
     done) done_cmd="$a"; want=""; continue ;;
@@ -118,6 +118,7 @@ for a in "$@"; do
     --done=*) done_cmd="${a#--done=}" ;;
     --done-tries) want=tries ;;
     --done-tries=*) done_tries="${a#--done-tries=}" ;;
+    --no-estimate) estimate=0 ;;
     *) args+=("$a") ;;
   esac
 done
@@ -151,6 +152,8 @@ parent_run="${CLAUDE_FREEHAND_RUN_DIR-}" parent_session="${CLAUDE_FREEHAND_SESSI
 parent_log="${CLAUDE_FREEHAND_LOG_DIR-}"
 unset CLAUDE_FREEHAND_LOG_DIR       # the parent's: this run's commands log to its own, or nowhere with the log off
 # The run that started this one, for the meter: a run in a family hears of commits on the other branches.
+# The run's cost and time against Claude Code's, estimated from the bench, said when the run ends; not to the model.
+export CLAUDE_FREEHAND_ESTIMATE=$estimate
 if [ -n "$parent_run" ]; then export CLAUDE_FREEHAND_PARENT_RUN_DIR="$parent_run"; else
   unset CLAUDE_FREEHAND_PARENT_RUN_DIR; fi
 

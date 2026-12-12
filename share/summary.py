@@ -122,6 +122,21 @@ def concurrency(started: str | None, workers: list) -> dict:
             "minutes_without_workers": sum(1 for c in counts if c == 0)}
 
 
+def vs_claude_code(cost, minutes, tokens) -> dict:
+    """What Claude Code would likely have taken for this run, from share/baseline.json: the bench's ratios of Claude
+    Code to claude-freehand on the same tasks, applied to this run's own numbers. An estimate: no model is asked."""
+    try:
+        base = json.loads((Path(__file__).resolve().parent / "baseline.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    out = {"estimate": True, "bench_tasks": len(base.get("tasks") or [])}
+    for name, value, digits in (("cost_usd", cost, 2), ("minutes", minutes, 2), ("input_tokens", tokens, 0)):
+        r = base.get({"cost_usd": "cost", "minutes": "time"}.get(name, name)) or {}
+        if value and r:
+            out[name] = {k: round(value * r[k], digits) for k in ("median", "low", "high")}
+    return out if len(out) > 2 else {}
+
+
 def summary(log: Path, ended: str) -> dict:
     launch = {}
     try:
@@ -182,7 +197,39 @@ def summary(log: Path, ended: str) -> dict:
         out["cost_usd"] = round(sum(own) + sum(w.get("cost_usd") or 0 for w in workers), 2)
         if workers:                    # cost_usd already holds them: this says how much, so no one adds them twice
             out["cost_usd_workers"] = round(sum(w.get("cost_usd") or 0 for w in workers), 2)
+    try:
+        minutes = (datetime.strptime(out["ended"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
+                   - datetime.strptime(launch["time"], "%Y-%m-%dT%H:%M:%S%z").timestamp() - slept) / 60
+    except (KeyError, TypeError, ValueError):
+        minutes = None
+    if minutes is not None:
+        out["minutes"] = round(minutes, 2)
+    if os.environ.get("CLAUDE_FREEHAND_ESTIMATE") != "0":
+        tokens = sum(s.get("input_tokens") or 0 for s in sessions) or None
+        estimate = vs_claude_code(out.get("cost_usd"), minutes, tokens)
+        if estimate:
+            out["vs_claude_code"] = estimate
     return out
+
+
+def took(minutes: float) -> str:
+    return f"{minutes * 60:.0f} s" if minutes < 1 else f"{minutes:.0f} min"
+
+
+def estimate_line(data: dict) -> str:
+    """One line for the person: this run's cost and time, and Claude Code's, estimated from the bench."""
+    v = data.get("vs_claude_code") or {}
+    cost, minutes = v.get("cost_usd"), v.get("minutes")
+    if not cost or data.get("cost_usd") is None:
+        return ""
+    words = f"claude-freehand: this run ${data['cost_usd']:.2f}"
+    if minutes and data.get("minutes") is not None:
+        words += f", {took(data['minutes'])}"
+    words += f". Claude Code, estimated from the bench's {v['bench_tasks']} tasks: about ${cost['median']:.2f}"
+    words += f" (${cost['low']:.2f} to ${cost['high']:.2f})"
+    if minutes:
+        words += f", {took(minutes['median'])} ({took(minutes['low'])} to {took(minutes['high'])})"
+    return words + ". --no-estimate turns this off."
 
 
 def main() -> None:
@@ -201,6 +248,9 @@ def main() -> None:
             words.append(f"`{data['done']['command']}` still failed")
         if words:
             print(f"claude-freehand: {'; '.join(words)}; see {sys.argv[2]}/summary.json", file=sys.stderr)
+        line = estimate_line(data)
+        if line and not os.environ.get("CLAUDE_FREEHAND_PARENT_RUN_DIR"):     # a worker's would reach its parent's context
+            print(line, file=sys.stderr)
         return
     if sys.argv[1:2] == ["spent"]:
         print(round(sum(session(s).get("cost_usd") or 0 for s in sys.argv[2:]), 4))

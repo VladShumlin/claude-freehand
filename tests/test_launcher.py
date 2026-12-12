@@ -349,6 +349,14 @@ class Handoff(Sandbox):
         self.assertIn("budget is spent", proc.stderr)
         self.assertEqual(calls[1].count("--settings"), 1)               # the launcher's file, yours inside it
 
+    def test_says_what_claude_code_would_likely_have_taken(self):
+        proc, calls = self.launch("-p", "the task", output=100000)
+        self.assertIn("Claude Code, estimated from the bench", proc.stderr)
+        self.assertNotIn("--no-estimate", calls[0])
+        proc, calls = self.launch("--no-estimate", "-p", "the task", output=100000)
+        self.assertNotIn("Claude Code, estimated", proc.stderr)
+        self.assertNotIn("--no-estimate", calls[0])
+
     def test_exit_status_and_a_resumed_session_hands_over_too(self):
         proc, calls = self.launch("-p", "task", exit_code=3)
         self.assertEqual((proc.returncode, len(calls)), (3, 1))

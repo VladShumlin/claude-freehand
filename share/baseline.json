@@ -1,0 +1,31 @@
+{
+ "tasks": [
+  "billing",
+  "design",
+  "feature",
+  "flaky",
+  "gitignore",
+  "ledger",
+  "logs",
+  "rename",
+  "routing",
+  "slowlog",
+  "speedup",
+  "tour"
+ ],
+ "cost": {
+  "median": 2.1,
+  "low": 1.73,
+  "high": 2.45
+ },
+ "time": {
+  "median": 1.15,
+  "low": 0.93,
+  "high": 1.71
+ },
+ "input_tokens": {
+  "median": 6.7,
+  "low": 3.12,
+  "high": 9.55
+ }
+}
