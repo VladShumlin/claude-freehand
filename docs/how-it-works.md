@@ -14,7 +14,7 @@ patched: sign-in, slash commands, transcripts, `-p`, `-c` and `--resume` work as
 | **Plugins, your MCP servers** | Loaded as tools | Not loaded; MCP servers are [reachable as commands](#mcp-servers-and-connectors) |
 | **Compaction** | At a fixed threshold | Never on its own; `/compact` when you ask |
 | **Memory, built-in skills, telemetry** | On | Off |
-| **Permissions** | Asks, or the mode you chose | No approval prompts by default (`--permission-mode` to change it), plus your `Bash(...)` rules applied to `bash`, deny rules also to [what a command runs indirectly](#deny-rules) |
+| **Permissions** | Asks, or the mode you chose | No approval prompts by default (`--permission-mode` to change it), plus your `Bash(...)` deny rules, applied by `bash` itself to each command and [what it runs indirectly](#deny-rules) |
 | **Secrets** | Visible to commands | `*KEY*`, `*SECRET*`, `*TOKEN*` variables removed from every command |
 | **Model** | Your choice | Your choice if it is Opus or stronger, else Opus; effort high |
 | **Kept** | | Your hooks, permissions and `env`; the project's settings, `CLAUDE.md` and `AGENTS.md` |
@@ -87,8 +87,9 @@ Your own switches:
 
 ## Deny rules
 
-Claude Code applies your `Bash(...)` deny rules to the command as written. `bash` ([`share/deny.py`](../share/deny.py))
-applies them again before each command runs, to the command and to what it runs indirectly:
+Claude Code applies `Bash(...)` rules to its own Bash tool, not to `bash`, which is a tool of an MCP server. So `bash`
+applies your deny rules itself ([`share/deny.py`](../share/deny.py)), before each command runs, to the command and to
+what it runs indirectly:
 
 - each simple command of a line (split at `;`, `&&`, `||`, `|`, `&`, `(`, `)` and new lines), a path such as `/bin/rm`
   read as its name, `FOO=1` before it left out;
