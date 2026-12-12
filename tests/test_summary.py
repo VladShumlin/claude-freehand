@@ -97,14 +97,15 @@ class Summary(Sandbox):
         self.assertEqual(v["bench_tasks"], len(base["tasks"]))
         self.assertEqual(summary.vs_claude_code(None, None, None), {})
         line = summary.estimate_line({"cost_usd": 1.0, "minutes": 10.0, "vs_claude_code": v})
-        self.assertIn("this run $1.00, 10 min", line)
-        self.assertIn("--no-estimate", line)
+        cheaper = round(100 * (1 - 1 / base["cost"]["median"]))
+        self.assertTrue(line.startswith(f"claude-freehand: $1.00, 10 min; ~{cheaper}% cheaper"), line)
+        self.assertNotIn("--no-estimate", line)
         log = self.tmp / "log"
         log.mkdir()
         (log / "summary.json").write_text(json.dumps({"cost_usd": 1.0, "minutes": 10.0, "vs_claude_code": v}))
         tell = [sys.executable, str(ROOT / "share" / "summary.py"), "tell", str(log)]
         said = subprocess.run(tell, env=self.env, capture_output=True, text=True).stderr
-        self.assertIn("Claude Code, estimated", said)
+        self.assertIn("than Claude Code (est.)", said)
         worker = subprocess.run(tell, env={**self.env, "CLAUDE_FREEHAND_PARENT_RUN_DIR": str(self.tmp)},
                                 capture_output=True, text=True).stderr
         self.assertEqual(worker, "")                   # a worker's stderr would reach its parent's context

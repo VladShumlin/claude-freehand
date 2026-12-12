@@ -351,10 +351,10 @@ class Handoff(Sandbox):
 
     def test_says_what_claude_code_would_likely_have_taken(self):
         proc, calls = self.launch("-p", "the task", output=100000)
-        self.assertIn("Claude Code, estimated from the bench", proc.stderr)
+        self.assertIn("than Claude Code (est.)", proc.stderr)
         self.assertNotIn("--no-estimate", calls[0])
         proc, calls = self.launch("--no-estimate", "-p", "the task", output=100000)
-        self.assertNotIn("Claude Code, estimated", proc.stderr)
+        self.assertNotIn("Claude Code", proc.stderr)
         self.assertNotIn("--no-estimate", calls[0])
 
     def test_exit_status_and_a_resumed_session_hands_over_too(self):

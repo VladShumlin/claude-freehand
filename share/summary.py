@@ -217,19 +217,16 @@ def took(minutes: float) -> str:
 
 
 def estimate_line(data: dict) -> str:
-    """One line for the person: this run's cost and time, and Claude Code's, estimated from the bench."""
-    v = data.get("vs_claude_code") or {}
-    cost, minutes = v.get("cost_usd"), v.get("minutes")
-    if not cost or data.get("cost_usd") is None:
+    """One line for the person: this run's cost and time, and how much less than Claude Code's, by the bench."""
+    v, cost, minutes = data.get("vs_claude_code") or {}, data.get("cost_usd"), data.get("minutes")
+    if not cost or not (v.get("cost_usd") or {}).get("median"):
         return ""
-    words = f"claude-freehand: this run ${data['cost_usd']:.2f}"
-    if minutes and data.get("minutes") is not None:
-        words += f", {took(data['minutes'])}"
-    words += f". Claude Code, estimated from the bench's {v['bench_tasks']} tasks: about ${cost['median']:.2f}"
-    words += f" (${cost['low']:.2f} to ${cost['high']:.2f})"
-    if minutes:
-        words += f", {took(minutes['median'])} ({took(minutes['low'])} to {took(minutes['high'])})"
-    return words + ". --no-estimate turns this off."
+    gains = []
+    for word, mine, theirs in (("cheaper", cost, v["cost_usd"]), ("faster", minutes, v.get("minutes"))):
+        if mine and theirs and theirs["median"] > mine:
+            gains.append(f"{round(100 * (1 - mine / theirs['median']))}% {word}")
+    run = f"${cost:.2f}" + (f", {took(minutes)}" if minutes is not None else "")
+    return f"claude-freehand: {run}" + (f"; ~{' and '.join(gains)} than Claude Code (est.)" if gains else "")
 
 
 def main() -> None:
